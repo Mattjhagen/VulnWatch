@@ -106,6 +106,7 @@ class RichHost(FakeHost):
         self.starts: List[str] = []
         self.apt_sim = "Inst nginx [1.24.0-1] (1.25.0-1 Debian:13/stable [amd64])\nConf nginx (1.25.0-1 Debian:13/stable [amd64])\n"
         self.apt_sim_rc = 0
+        self.apt_sim_fn = None
         self.dpkg_audit = ""
         self.free_bytes = 5 * 1024 ** 3
         self.commands.update(
@@ -176,6 +177,8 @@ class RichHost(FakeHost):
 
     def _apt_get(self, tokens: List[str]) -> Result:
         if "-s" in tokens:
+            if self.apt_sim_fn is not None:
+                return self.apt_sim_fn(tokens)
             return Result(self.apt_sim_rc, self.apt_sim if self.apt_sim_rc == 0 else "", "" if self.apt_sim_rc == 0 else "simulation error")
         return Result(0, "", "")
 
@@ -387,6 +390,25 @@ class InventoryTests(unittest.TestCase):
         self.assertIn("php8.2-cli", php_packages)
         self.assertIn("php8.2-fpm", php_packages)
         self.assertEqual(packages_for_keywords(["nextcloud"], inv), [])
+
+    def test_dpkg_parse_skips_removed_and_residual_config_packages(self) -> None:
+        rows = "\n".join(
+            [
+                "openssl\t3.0.15-1\topenssl\t3.0.15-1\tinstall ok installed",
+                "nginx\t1.24.0-1\tnginx\t1.24.0-1\tinstall ok installed",
+                "linux-modules-6.8.0-147-generic\t6.8.0-147.147\tlinux\t6.8.0-147.147\tdeinstall ok config-files",
+                "docker.io\t24.0.5-1\tdocker.io\t24.0.5-1\tdeinstall ok config-files",
+                "linux-image-fb-generic\tunknown\tlinux-meta\tunknown\tunknown ok not-installed",
+            ]
+        ) + "\n"
+        host = FakeHost(
+            available=["apt-get", "dpkg-query"],
+            commands={"dpkg-query": Result(0, rows, "")},
+        )
+        installed = _parse_installed(host, "apt")
+        self.assertEqual([p["binary"] for p in installed], ["openssl", "nginx"])
+        self.assertEqual(installed[0]["source"], "openssl")
+        self.assertEqual(installed[1]["source_version"], "1.24.0-1")
 
     def test_atom_and_rss_parsing_with_age_and_html_filtering(self) -> None:
         now = datetime.now(timezone.utc)
@@ -742,6 +764,37 @@ class SysinfoHealthTests(unittest.TestCase):
         self.assertFalse(low["ok"])
         self.assertIn("free disk space", low["message"])
 
+    def test_preflight_skips_packages_with_no_installation_candidate_and_keeps_rest(self) -> None:
+        host = RichHost()
+        plan = {"kind": "package", "manager": "apt", "packages": ["linux-modules-6.8.0-147-generic", "nginx"]}
+
+        def simulate(tokens: List[str]) -> Result:
+            if "linux-modules-6.8.0-147-generic" in tokens:
+                return Result(
+                    100,
+                    "",
+                    "E: Package 'linux-modules-6.8.0-147-generic' has no installation candidate\n",
+                )
+            return Result(0, "Inst nginx [1.24.0-1] (1.25.0-1 Debian:13/stable [amd64])\nConf nginx ...\n", "")
+
+        host.apt_sim_fn = simulate
+        result = preflight_patch(host, plan)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["packages"], ["nginx"])
+        self.assertEqual(result["skippedPackages"], ["linux-modules-6.8.0-147-generic"])
+        self.assertTrue(any("no apt install candidate" in w for w in result["warnings"]))
+
+        # If apt cannot install any selected package, preflight still stops safely.
+        only_missing = preflight_patch(host, {"kind": "package", "manager": "apt", "packages": ["linux-modules-6.8.0-147-generic"]})
+        self.assertFalse(only_missing["ok"])
+        self.assertIn("no installation candidate for any selected package", only_missing["message"])
+
+        # A real simulation error that is not about missing packages still blocks.
+        host.apt_sim_fn = lambda tokens: Result(100, "E: Broken packages held\n", "")
+        blocked = preflight_patch(host, {"kind": "package", "manager": "apt", "packages": ["nginx"]})
+        self.assertFalse(blocked["ok"])
+        self.assertIn("apt simulation failed", blocked["message"])
+
     def test_reboot_required_detection(self) -> None:
         host = RichHost()
         self.assertFalse(reboot_required(host))
@@ -876,6 +929,41 @@ class ServiceHealthTests(unittest.TestCase):
         self.assertEqual(host.restarts, [])
         still = next(i for i in service.get_state()["issues"] if i["number"] == issue["number"])
         self.assertEqual(still["status"], "todo")
+
+    def test_patch_skips_unavailable_package_and_upgrades_the_rest(self) -> None:
+        host = RichHost(heal=True)
+
+        def simulate(tokens: List[str]) -> Result:
+            if "linux-modules-6.8.0-147-generic" in tokens:
+                return Result(100, "", "E: Package 'linux-modules-6.8.0-147-generic' has no installation candidate\n")
+            return Result(0, "Inst openssl [3.0.15-1] (3.0.15-2 Debian:13/stable [amd64])\nConf openssl ...\n", "")
+
+        host.apt_sim_fn = simulate
+        # Add an installed package to the same OSV group as openssl so one issue
+        # carries both an unavailable package and a normal package.
+        rows = DPKG_ROWS + ["linux-modules-6.8.0-147-generic\t6.8.0-147.147\topenssl\t3.0.15-1"]
+        host.commands["dpkg-query"] = lambda tokens: Result(0, "\n".join(rows) + "\n", "")
+        osv = self._openssl_osv()
+        patcher = FakePatcher(on_success=lambda plan: osv.grouped.clear())
+        service = Service(self._config(), host=host, osv=osv, patcher=patcher)
+        service.start_scan("test")
+        issue = next(i for i in service.get_state()["issues"] if i.get("source") == "osv")
+        self.assertEqual(issue["patch"]["packages"], ["linux-modules-6.8.0-147-generic", "openssl"])
+
+        service.start_patch([issue["number"]])
+        activity = service.activity_snapshot()
+        self.assertTrue(activity["success"], activity.get("message"))
+        self.assertEqual(len(patcher.calls), 1)
+        plan, dry_run = patcher.calls[0]
+        self.assertFalse(dry_run)
+        self.assertEqual(plan["packages"], ["openssl"])
+        logs = self._log_text(activity)
+        self.assertIn("Skipped package(s) with no apt install candidate: linux-modules-6.8.0-147-generic", logs)
+        self.assertNotIn("Preflight failed", logs)
+        self.assertEqual(host.restarts, [])
+        issue = next(i for i in service.get_state()["issues"] if i["number"] == issue["number"])
+        self.assertEqual(issue["status"], "done")
+        self.assertTrue(any("Skipped package(s) with no apt install candidate" in c["body"] for c in issue["comments"]))
 
     def test_auto_patch_critical_includes_kev_package_findings(self) -> None:
         host = RichHost(heal=True)

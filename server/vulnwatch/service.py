@@ -457,6 +457,13 @@ class Service:
         if pre.get("warnings"):
             for warning in pre["warnings"]:
                 self._add_log("Preflight: " + str(warning), "warn")
+        applied_packages = [str(p) for p in (pre.get("packages") if isinstance(pre.get("packages"), list) else packages)]
+        skipped_packages = [str(p) for p in (pre.get("skippedPackages") or [])]
+        if not applied_packages:
+            message = "Preflight failed: no selected packages can be upgraded by apt."
+            self._add_log(message, "error")
+            return {"ok": False, "message": message, "packages": packages, "dryRun": dry_run, "preflight": pre, "skippedPackages": skipped_packages}
+        plan = {"kind": "package", "manager": manager, "packages": sorted(applied_packages)}
 
         inventory: Dict[str, Any] = {}
         baseline: Optional[Dict[str, Any]] = None
@@ -516,7 +523,13 @@ class Service:
             outcome["message"] = (str(outcome.get("message", "")) + " " + note).strip()
             self._add_log(note, "warn")
 
-        pkg_text = ", ".join(packages[:10]) + (" ..." if len(packages) > 10 else "")
+        if skipped_packages and outcome.get("ok"):
+            outcome["skippedPackages"] = skipped_packages
+            skip_text = ", ".join(skipped_packages[:10]) + (" ..." if len(skipped_packages) > 10 else "")
+            note = f"Skipped package(s) with no apt install candidate: {skip_text}. Check them by hand."
+            outcome["message"] = (str(outcome.get("message", "")) + " " + note).strip()
+
+        pkg_text = ", ".join(applied_packages[:10]) + (" ..." if len(applied_packages) > 10 else "")
         if outcome.get("ok"):
             body = f"[Vulnwatch] Patch command succeeded ({trigger}): upgraded {pkg_text}. {outcome.get('message', '')}"
         else:

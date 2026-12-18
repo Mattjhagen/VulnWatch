@@ -26,7 +26,7 @@ CVE/news matching is keyword-based and **does not check whether the installed ve
   - apk: `apk update`, then `apk upgrade <packages>`
 - Package names are validated and passed as separate arguments, never through a shell. A patch plan cannot install new packages, add repositories or remove packages.
 - **Safety checks before a patch** (`VULNWATCH_HEALTH_CHECK=1`):
-  - It checks free disk space on `/` (needs at least 300 MB), runs `dpkg --audit` when available, and runs an `apt-get -s` simulation. If the simulation fails or would **remove** installed packages, Vulnwatch stops before changing anything.
+  - It checks free disk space on `/` (needs at least 300 MB), runs `dpkg --audit` when available, and runs an `apt-get -s` simulation. If the simulation fails or would **remove** installed packages, Vulnwatch stops before changing anything. Packages that apt has no install candidate for (for example leftover old kernel module packages) are skipped, and the rest are simulated again. Removed packages with leftover config files are not scanned as installed software.
   - It records a baseline of services, containers and hosted sites before upgrading. Sites come from nginx, Apache and Caddy configs (or common localhost ports when no site config is found). Only things that were healthy before the patch are watched.
 - **Safety checks after a patch**:
   - It waits for the package transaction and service reloads, then checks baseline systemd units with `systemctl is-active`, baseline containers with `docker ps`, and hosted sites over HTTP/HTTPS on localhost (`Host` header or `curl --resolve`). Any HTTP response below 500 counts as responding.

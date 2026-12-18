@@ -189,20 +189,39 @@ def detect_package_manager(host: Host) -> Optional[str]:
 def _parse_installed(host: Host, pm: str) -> List[Dict[str, str]]:
     packages: List[Dict[str, str]] = []
     if pm == "apt":
-        fmt = "${binary:Package}\\t${Version}\\t${source:Package}\\t${source:Version}\\n"
+        # Only keep packages with status "install ok installed". dpkg-query -W
+        # also lists removed packages with leftover config files ("rc") and
+        # known-but-not-installed packages; those cannot be upgraded and break
+        # apt simulations.
+        fmt = "${binary:Package}\t${Version}\t${source:Package}\t${source:Version}\t${Status}\n"
         res = host.try_run(["dpkg-query", "-W", "-f=" + fmt], timeout=30)
         if res.returncode != 0 or not res.stdout.strip():
-            fmt = "${Package}\\t${Version}\\n"
+            fmt = "${Package}\t${Version}\t${Status}\n"
             res = host.try_run(["dpkg-query", "-W", "-f=" + fmt], timeout=30)
-        for line in res.stdout.splitlines():
-            parts = line.split("\t")
-            if len(parts) < 2 or not parts[0]:
-                continue
-            binary = parts[0].strip()
-            version = parts[1].strip()
-            source = parts[2].strip() if len(parts) > 2 and parts[2].strip() else binary.split(":")[0]
-            source_version = parts[3].strip() if len(parts) > 3 and parts[3].strip() else version
-            packages.append({"binary": binary, "version": version, "source": source, "source_version": source_version, "pm": "apt"})
+            for line in res.stdout.splitlines():
+                parts = line.split("\t")
+                if len(parts) < 2 or not parts[0].strip():
+                    continue
+                status = parts[2].strip() if len(parts) > 2 else ""
+                if status and status != "install ok installed":
+                    continue
+                binary = parts[0].strip()
+                version = parts[1].strip()
+                packages.append({"binary": binary, "version": version, "source": binary.split(":")[0], "source_version": version, "pm": "apt"})
+        else:
+            for line in res.stdout.splitlines():
+                parts = line.split("\t")
+                if len(parts) < 2 or not parts[0].strip():
+                    continue
+                if len(parts) >= 5:
+                    status = parts[4].strip()
+                    if status and status != "install ok installed":
+                        continue
+                binary = parts[0].strip()
+                version = parts[1].strip()
+                source = parts[2].strip() if len(parts) > 2 and parts[2].strip() else binary.split(":")[0]
+                source_version = parts[3].strip() if len(parts) > 3 and parts[3].strip() else version
+                packages.append({"binary": binary, "version": version, "source": source, "source_version": source_version, "pm": "apt"})
     elif pm == "dnf":
         fmt = "%{NAME}\\t%{VERSION}-%{RELEASE}\\n"
         res = host.try_run(["rpm", "-qa", "--qf", fmt], timeout=30)

@@ -836,10 +836,32 @@ def reboot_required(host: Any) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _apt_missing_packages(text: str, packages: List[str]) -> List[str]:
+    """Find package names apt reported as unavailable in a simulation error."""
+    names: Set[str] = set()
+    patterns = (
+        r"['`]([A-Za-z0-9.+:_-]+)['`]\s+has no installation candidate",
+        r"Package\s+([A-Za-z0-9.+:_-]+)\s+has no installation candidate",
+        r"Unable to locate package\s+([A-Za-z0-9.+:_-]+)",
+    )
+    for line in (text or "").splitlines():
+        for pattern in patterns:
+            for match in re.finditer(pattern, line, re.IGNORECASE):
+                name = match.group(1)
+                if name in packages:
+                    names.add(name)
+    return [p for p in packages if p in names]
+
+
 def preflight_patch(host: Any, plan: Dict[str, Any], min_free_bytes: int = 300 * 1024 * 1024) -> Dict[str, Any]:
-    """Check disk space and (for apt) simulate the upgrade without removals."""
+    """Check disk space and (for apt) simulate the upgrade without removals.
+
+    If apt has no installation candidate for some selected packages, those
+    packages are skipped and the rest are simulated again. Removals or other
+    apt errors still stop the whole patch.
+    """
     if plan.get("kind") != "package":
-        return {"ok": True, "message": "No package transaction to preflight."}
+        return {"ok": True, "message": "No package transaction to preflight.", "packages": list(plan.get("packages", []))}
     warnings: List[str] = []
     free_fn = _safe_call(host, "disk_free")
     free: Optional[int] = None
@@ -864,30 +886,67 @@ def preflight_patch(host: Any, plan: Dict[str, Any], min_free_bytes: int = 300 *
                 "message": "dpkg reports unfinished or broken package state; fix it before patching: " + " ".join(out.split())[:300],
                 "warnings": warnings,
             }
-        simulate = [
-            "apt-get",
-            "-s",
-            "install",
-            "-y",
-            "--only-upgrade",
-            "-o",
-            "Dpkg::Options::=--force-confdef",
-            "-o",
-            "Dpkg::Options::=--force-confold",
-        ] + packages
-        rc, out, err = _run(host, simulate, 60)
-        if rc == 0:
-            removals = [line.strip() for line in out.splitlines() if line.startswith("Remv ")]
-            if removals:
-                return {
-                    "ok": False,
-                    "message": "The proposed apt upgrade would remove installed packages, so Vulnwatch stopped before changing anything: " + "; ".join(removals[:6]),
-                    "warnings": warnings,
-                }
-            if "0 upgraded, 0 newly installed, 0 to remove" in out:
-                warnings.append("apt simulation says no packages would change (the packages may already be at the newest version in the configured repositories).")
-        elif rc in (1, 100):
-            detail = " ".join((err or out).split())[-300:]
-            return {"ok": False, "message": f"apt simulation failed, so Vulnwatch stopped before changing anything: {detail}", "warnings": warnings}
-        # rc 124/126/127: simulation unavailable or timed out; do not block the patch for that.
-    return {"ok": True, "message": "Preflight passed." + (" " + " ".join(warnings) if warnings else ""), "warnings": warnings}
+        remaining = list(packages)
+        skipped: List[str] = []
+        while remaining:
+            simulate = [
+                "apt-get",
+                "-s",
+                "install",
+                "-y",
+                "--only-upgrade",
+                "-o",
+                "Dpkg::Options::=--force-confdef",
+                "-o",
+                "Dpkg::Options::=--force-confold",
+            ] + remaining
+            rc, out, err = _run(host, simulate, 60)
+            if rc == 0:
+                removals = [line.strip() for line in out.splitlines() if line.startswith("Remv ")]
+                if removals:
+                    return {
+                        "ok": False,
+                        "message": "The proposed apt upgrade would remove installed packages, so Vulnwatch stopped before changing anything: " + "; ".join(removals[:6]),
+                        "warnings": warnings,
+                    }
+                if "0 upgraded, 0 newly installed, 0 to remove" in out:
+                    warnings.append("apt simulation says no packages would change (the packages may already be at the newest version in the configured repositories).")
+                if skipped:
+                    skip_text = ", ".join(skipped[:20])
+                    warnings.append(f"Skipped package(s) with no apt install candidate: {skip_text}. They were not changed; check them by hand.")
+                    return {
+                        "ok": True,
+                        "message": "Preflight passed. Skipped package(s) with no apt install candidate: " + skip_text + ("." if warnings else ""),
+                        "warnings": warnings,
+                        "packages": remaining,
+                        "skippedPackages": skipped,
+                    }
+                return {"ok": True, "message": "Preflight passed." + (" " + " ".join(warnings) if warnings else ""), "warnings": warnings, "packages": remaining}
+            if rc in (1, 100):
+                missing = _apt_missing_packages((err or "") + "\n" + (out or ""), remaining)
+                if missing:
+                    skipped.extend(missing)
+                    remaining = [p for p in remaining if p not in missing]
+                    if not remaining:
+                        return {
+                            "ok": False,
+                            "message": "apt has no installation candidate for any selected package, so Vulnwatch stopped before changing anything: " + ", ".join(skipped[:20]),
+                            "warnings": warnings,
+                            "skippedPackages": skipped,
+                        }
+                    continue
+                detail = " ".join((err or out).split())[-300:]
+                return {"ok": False, "message": f"apt simulation failed, so Vulnwatch stopped before changing anything: {detail}", "warnings": warnings}
+            # rc 124/126/127: simulation unavailable or timed out; do not block the patch for that.
+            break
+        if skipped:
+            skip_text = ", ".join(skipped[:20])
+            warnings.append(f"Skipped package(s) with no apt install candidate: {skip_text}. They were not changed; check them by hand.")
+            return {
+                "ok": True,
+                "message": "Preflight passed. Skipped package(s) with no apt install candidate: " + skip_text + ".",
+                "warnings": warnings,
+                "packages": remaining,
+                "skippedPackages": skipped,
+            }
+    return {"ok": True, "message": "Preflight passed." + (" " + " ".join(warnings) if warnings else ""), "warnings": warnings, "packages": packages}
