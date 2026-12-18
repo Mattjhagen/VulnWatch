@@ -76,6 +76,9 @@ class Client:
     def activity(self) -> Dict[str, Any]:
         return self.get("/api/activity")
 
+    def watch(self) -> Dict[str, Any]:
+        return self.get("/api/watch")
+
     def settings(self) -> Dict[str, Any]:
         return self.get("/api/settings")
 

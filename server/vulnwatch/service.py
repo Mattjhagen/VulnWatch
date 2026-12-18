@@ -270,6 +270,7 @@ class Service:
         def progress(fraction: float, message: str) -> None:
             self._activity_update(start_pct + (end_pct - start_pct) * max(0.0, min(1.0, fraction)), message, kind="scan")
 
+        watch: Dict[str, Any] = {}
         result = scan_host(
             self.host,
             self.config,
@@ -278,6 +279,7 @@ class Service:
             cache=self.cache,
             intel=self.intel,
             intel_cache=self.intel_cache,
+            watch_out=watch,
         )
         findings = result["findings"]
         sources = result["sources"]
@@ -285,6 +287,9 @@ class Service:
         state = self.store.get_state()
         new_state, stats = reconcile(state, findings, completed, now_ms=_now_ms())
         self.store.save_state(new_state)
+        watch_snapshot = result.get("watch") or watch
+        if isinstance(watch_snapshot, dict) and watch_snapshot.get("updatedAt"):
+            self.store.set_setting("watch_snapshot", watch_snapshot)
         self.store.set_setting("last_scan_at", _now_ms())
         self.store.set_setting(
             "last_scan_summary",
@@ -589,6 +594,18 @@ class Service:
             return merge_ui_state(existing, incoming, now_ms=_now_ms())
 
         return self.store.update_state(apply)
+
+    def get_watch(self) -> Dict[str, Any]:
+        snapshot = self.store.get_setting("watch_snapshot", None)
+        if not isinstance(snapshot, dict):
+            return {"updatedAt": None, "kev": [], "nvd": [], "news": [], "sources": {}}
+        out = dict(snapshot)
+        for key in ("kev", "nvd", "news"):
+            if not isinstance(out.get(key), list):
+                out[key] = []
+        if not isinstance(out.get("sources"), dict):
+            out["sources"] = {}
+        return out
 
     def get_runs(self, limit: int = 20) -> List[Dict[str, Any]]:
         return self.store.list_runs(limit)

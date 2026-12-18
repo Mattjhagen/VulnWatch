@@ -53,6 +53,17 @@ def fmt_clock(ms: Optional[int]) -> str:
     return time.strftime("%H:%M:%S", time.localtime(ms / 1000))
 
 
+def fmt_watch_updated(ms: Optional[int]) -> str:
+    """Short timestamp for the watch header: time today, or date and time if older."""
+    if not ms:
+        return "never"
+    now = time.localtime()
+    when = time.localtime(ms / 1000)
+    if (now.tm_year, now.tm_yday) == (when.tm_year, when.tm_yday):
+        return time.strftime("%H:%M", when)
+    return time.strftime("%m-%d %H:%M", when)
+
+
 def priority_name(issue: Dict[str, Any]) -> str:
     from .advisories import PRIORITY_SEVERITY
 
@@ -248,6 +259,117 @@ def full_detail_lines(issue: Optional[Dict[str, Any]], width: int = 100) -> List
     return lines
 
 
+WATCH_FILTERS = ("all", "kev", "nvd", "news")
+
+
+def watch_items(watch: Optional[Dict[str, Any]], filter_name: str = "all") -> List[Dict[str, Any]]:
+    """Return all watch entries (KEV, NVD, news), newest first, optionally filtered."""
+    if not isinstance(watch, dict):
+        return []
+    wanted = filter_name if filter_name in WATCH_FILTERS else "all"
+    items: List[Dict[str, Any]] = []
+    seen: set = set()
+    for key in ("kev", "nvd", "news"):
+        if wanted not in ("all", key):
+            continue
+        for raw in watch.get(key) or []:
+            if not isinstance(raw, dict):
+                continue
+            item = dict(raw)
+            item["kind"] = key
+            if not item.get("id"):
+                item["id"] = f"{key}:{item.get('cve') or item.get('title', '')}"
+            item_id = str(item["id"])
+            if item_id in seen:
+                continue
+            seen.add(item_id)
+            items.append(item)
+    items.sort(key=lambda i: (-int(i.get("publishedAt") or 0), str(i.get("kind", "")), str(i.get("title", ""))))
+    return items
+
+
+def watch_counts(watch: Optional[Dict[str, Any]]) -> Dict[str, int]:
+    counts = {"all": 0, "kev": 0, "nvd": 0, "news": 0, "matched": 0}
+    for item in watch_items(watch, "all"):
+        counts["all"] += 1
+        kind = str(item.get("kind") or "")
+        if kind in counts:
+            counts[kind] += 1
+        if item.get("matched"):
+            counts["matched"] += 1
+    return counts
+
+
+def watch_detail_lines(item: Optional[Dict[str, Any]], width: int = 100) -> List[str]:
+    """Build the full scrollable detail view for one KEV/NVD/news watch item."""
+    if not item:
+        return ["No watch item selected."]
+    width = max(30, int(width))
+    kind = str(item.get("kind") or "watch").lower()
+    severity = str(item.get("severity") or "info").lower()
+    cves = item.get("cves") if isinstance(item.get("cves"), list) else []
+    cve_list = [str(c) for c in cves if c]
+    cve_text = item.get("cve") or (", ".join(cve_list) if cve_list else None)
+    lines: List[str] = []
+    lines.extend(_wrapped_lines(f"[{kind.upper()}]  [{severity.upper()}]  {item.get('cve') or 'No CVE listed'}", width))
+    lines.append("")
+    lines.extend(_wrapped_lines(item.get("title", ""), width))
+    lines.append("")
+    kind_name = {
+        "kev": "CISA Known Exploited Vulnerability",
+        "nvd": "NVD critical CVE",
+        "news": "Security news",
+    }.get(kind, kind)
+    facts = [
+        ("Type", kind_name),
+        ("CVE", cve_text),
+        ("CVEs mentioned", ", ".join(cve_list) if len(cve_list) > 1 else None),
+        ("Severity", severity.upper()),
+        ("Published", str(item.get("published") or "")[:16]),
+        ("Feed", item.get("feed")),
+        ("Vendor", item.get("vendor")),
+        ("Product", item.get("product")),
+        ("CVSS score", item.get("score")),
+        ("Known ransomware use", item.get("ransomware")),
+        ("Required action", item.get("action")),
+        ("Due date", item.get("dueDate")),
+        ("Also listed in KEV", "yes" if item.get("inKev") else None),
+    ]
+    for key, value in facts:
+        if value not in (None, ""):
+            lines.extend(_wrapped_lines(f"{key}: {value}", width))
+    if item.get("matched"):
+        matched_line = "Matches this host: YES"
+        keywords = item.get("matchedKeywords") or []
+        packages = item.get("matchedPackages") or []
+        if keywords:
+            matched_line += "  keywords: " + ", ".join(str(k) for k in keywords[:12])
+        if packages:
+            matched_line += "  packages: " + ", ".join(str(p) for p in packages[:12])
+    else:
+        matched_line = "Matches this host: no"
+    lines.extend(_wrapped_lines(matched_line, width))
+    lines.extend(["", "SUMMARY" if kind == "news" else "DESCRIPTION", "-" * min(width, 60)])
+    body = item.get("summary") if kind == "news" else item.get("description")
+    if not body:
+        body = item.get("description") or item.get("summary") or "No description."
+    lines.extend(_wrapped_lines(body, width))
+    link = str(item.get("link") or "")
+    if link and link not in str(body):
+        lines.append("")
+        lines.extend(_wrapped_lines("Link: " + link, width))
+    cve_links: List[str] = []
+    single_cve = item.get("cve")
+    if single_cve and str(single_cve) not in cve_links:
+        cve_links.append(str(single_cve))
+    for cve in cve_list:
+        if cve not in cve_links:
+            cve_links.append(cve)
+    for cve in cve_links[:10]:
+        lines.extend(_wrapped_lines(f"CVE record: https://www.cve.org/CVERecord?id={cve}", width))
+    return lines
+
+
 def render_snapshot_text(
     state: Optional[Dict[str, Any]],
     activity: Optional[Dict[str, Any]],
@@ -375,6 +497,13 @@ class TuiApp:
         self.running = True
         self.hostname = "server"
         self.mouse_enabled = False
+        self.view = "issues"
+        self.watch: Optional[Dict[str, Any]] = None
+        self.watch_error: Optional[str] = None
+        self.watch_filter = "all"
+        self.watch_selected: Optional[str] = None
+        self.watch_offset = 0
+        self.last_watch_fetch = 0.0
 
     # -- data helpers ---------------------------------------------------
 
@@ -455,6 +584,118 @@ class TuiApp:
                 self.offline_error = str(exc)
                 self.last_state_fetch = now + 1.0
                 self.fix_selection()
+        if getattr(self, "view", "issues") == "watch":
+            self.fetch_watch(force_state)
+
+    def fetch_watch(self, force: bool = False) -> None:
+        now = time.monotonic()
+        interval = 1.0 if (self.activity or {}).get("running") else 2.0
+        if not force and now - getattr(self, "last_watch_fetch", 0.0) < interval:
+            return
+        self.last_watch_fetch = now
+        try:
+            watch = self.client.watch()
+            if isinstance(watch, dict):
+                self.watch = watch
+                self.watch_error = None
+                self.fix_watch_selection()
+        except ApiError as exc:
+            self.watch_error = str(exc)
+            if self.watch is None:
+                self.watch = {"updatedAt": None, "kev": [], "nvd": [], "news": [], "sources": {}}
+
+    # -- watch center helpers -------------------------------------------
+
+    def watch_list(self) -> List[Dict[str, Any]]:
+        return watch_items(self.watch, getattr(self, "watch_filter", "all"))
+
+    def selected_watch_item(self) -> Optional[Dict[str, Any]]:
+        items = self.watch_list()
+        selected = str(getattr(self, "watch_selected", None))
+        for item in items:
+            if str(item.get("id")) == selected:
+                return item
+        return items[0] if items else None
+
+    def fix_watch_selection(self) -> None:
+        items = self.watch_list()
+        ids = [str(i.get("id")) for i in items]
+        if not items:
+            self.watch_selected = None
+            self.watch_offset = 0
+            return
+        selected = str(getattr(self, "watch_selected", None))
+        if selected not in ids:
+            selected = ids[0]
+            self.watch_selected = selected
+        idx = ids.index(selected)
+        view_rows = self.list_view_rows() if getattr(self, "stdscr", None) is not None else 10
+        offset = int(getattr(self, "watch_offset", 0) or 0)
+        if idx < offset:
+            offset = idx
+        elif idx >= offset + view_rows:
+            offset = max(0, idx - view_rows + 1)
+        self.watch_offset = max(0, min(offset, max(0, len(items) - view_rows)))
+
+    def move_watch(self, delta: int) -> None:
+        items = self.watch_list()
+        if not items:
+            return
+        ids = [str(i.get("id")) for i in items]
+        current = str(getattr(self, "watch_selected", None))
+        if current not in ids:
+            self.watch_selected = ids[0]
+            self.fix_watch_selection()
+            return
+        idx = max(0, min(len(ids) - 1, ids.index(current) + delta))
+        self.watch_selected = ids[idx]
+        self.fix_watch_selection()
+
+    def move_watch_edge(self, end: bool) -> None:
+        items = self.watch_list()
+        if not items:
+            return
+        self.watch_selected = str(items[-1 if end else 0].get("id"))
+        self.fix_watch_selection()
+
+    def watch_item_at_row(self, y: int) -> Optional[str]:
+        if y < 5:
+            return None
+        items = self.watch_list()
+        idx = int(getattr(self, "watch_offset", 0) or 0) + (y - 5)
+        view_rows = self.list_view_rows() if getattr(self, "stdscr", None) is not None else 10
+        if y - 5 >= view_rows or idx < 0 or idx >= len(items):
+            return None
+        return str(items[idx].get("id"))
+
+    def open_watch_detail(self, item: Optional[Dict[str, Any]] = None) -> None:
+        item = item or self.selected_watch_item()
+        if not item:
+            self.flash("No watch item selected.")
+            return
+        self.dialog = {"kind": "watch_detail", "item": copy.deepcopy(item), "scroll": 0}
+
+    def toggle_view(self, view: Optional[str] = None) -> None:
+        current = getattr(self, "view", "issues")
+        new_view = view or ("watch" if current == "issues" else "issues")
+        if new_view not in ("issues", "watch"):
+            return
+        self.view = new_view
+        if new_view == "watch":
+            self.fix_watch_selection()
+            self.fetch_watch(force=True)
+            self.flash("Security Watch Center: 1 All  2 KEV  3 NVD  4 News  Enter details  w tracker")
+        else:
+            self.fix_selection()
+            self.flash("Tracker issues.")
+
+    def set_watch_filter(self, name: str) -> None:
+        if name not in WATCH_FILTERS:
+            return
+        self.watch_filter = name
+        self.watch_selected = None
+        self.watch_offset = 0
+        self.fix_watch_selection()
 
     # -- drawing --------------------------------------------------------
 
@@ -507,72 +748,131 @@ class TuiApp:
             _safe_addstr(stdscr, 2, 0, pl, attr, w - 1)
         _hline(stdscr, 3, "-", dim)
 
-        # Issue list
+        # Issue list or Security Watch Center list
         detail_h = max(8, min(13, h // 3))
         detail_top = h - 1 - detail_h
-        items = self.issues()
         list_start = 5
         view_rows = max(1, detail_top - list_start)
-        self.fix_selection()
-        header = f" {'':1}{'ID':<6} {'SEV':<8} {'STATUS':<12} {'TARGET':<16} TITLE"
-        label = "OPEN ISSUES" if not self.show_all else "ALL ISSUES"
-        _safe_addstr(stdscr, 4, 0, header, bold, w - 1)
-        counter = f"{label} {len(items)}/{counts['total']} "
-        _safe_addstr(stdscr, 4, max(1, w - len(counter) - 1), counter, dim)
-
-        if not items:
-            if self.state is None:
-                msg = "No data yet. Waiting for the server..." if self.online or self.offline_error is None else "Cannot load issues: " + (self.offline_error or "")
-            elif counts["total"] == 0:
-                msg = "No issues yet. Press s to scan this host."
+        view = getattr(self, "view", "issues")
+        if view == "watch":
+            watch_list = self.watch_list()
+            self.fix_watch_selection()
+            watch_summary = watch_counts(self.watch)
+            header = f"  {'KIND':<5} {'SEV':<8} {'PUBLISHED':<10} {'HOST':<5} TITLE"
+            _safe_addstr(stdscr, 4, 0, header, bold, w - 1)
+            updated_text = fmt_watch_updated((self.watch or {}).get("updatedAt")) if isinstance(self.watch, dict) else "never"
+            counter = f"WATCH {self.watch_filter.upper()} {len(watch_list)}/{watch_summary['all']}  HOST {watch_summary['matched']}  upd {updated_text} "
+            _safe_addstr(stdscr, 4, max(1, w - len(counter) - 1), counter, dim, w - 2)
+            if not watch_list:
+                if self.watch_error:
+                    msg = "Watch error: " + self.watch_error
+                elif self.watch is None:
+                    msg = "Loading Security Watch..."
+                else:
+                    msg = "No watch items yet. Press s to scan. Press 1-4 to change the filter."
+                _safe_addstr(stdscr, list_start + 1, 2, msg, dim, w - 5)
             else:
-                msg = "No open issues. Press f to show resolved and ignored issues, or s to scan."
-            _safe_addstr(stdscr, list_start + 1, 2, msg, dim, w - 5)
+                ids = [str(i.get("id")) for i in watch_list]
+                sel_idx_w = ids.index(str(self.watch_selected)) if str(self.watch_selected) in ids else 0
+                for row in range(view_rows):
+                    idx = self.watch_offset + row
+                    if idx >= len(watch_list):
+                        break
+                    witem = watch_list[idx]
+                    wid = str(witem.get("id"))
+                    kind = str(witem.get("kind") or "").upper()[:5]
+                    sev = str(witem.get("severity") or "info").lower()
+                    date_text = str(witem.get("published") or "")[:10]
+                    host_flag = "HOST" if witem.get("matched") else ""
+                    title = _ascii(witem.get("title", ""))
+                    selected = wid == str(self.watch_selected)
+                    attr = reverse if selected else 0
+                    sev_attr = reverse if selected else (pal.attr(sev, 0) | (bold if sev in ("critical", "high") else 0))
+                    host_attr = reverse if selected else ((pal.attr("good", 0) | bold) if host_flag else dim)
+                    y = list_start + row
+                    _safe_addstr(stdscr, y, 0, " " + ("*" if selected else " "), attr | (bold if selected else 0), 2)
+                    _safe_addstr(stdscr, y, 2, f"{kind:<5}", attr | (bold if selected else 0), 5)
+                    _safe_addstr(stdscr, y, 8, f"{sev.upper():<8}", sev_attr, 9)
+                    _safe_addstr(stdscr, y, 17, f"{date_text:<10}", attr, 11)
+                    _safe_addstr(stdscr, y, 28, f"{host_flag:<5}", host_attr, 6)
+                    _safe_addstr(stdscr, y, 34, title, reverse if selected else 0, max(0, w - 35))
+                if len(watch_list) > view_rows:
+                    pos = f" {sel_idx_w + 1}/{len(watch_list)} "
+                    _safe_addstr(stdscr, detail_top - 1, max(1, w - len(pos) - 1), pos, dim)
         else:
-            numbers = [int(i.get("number", 0)) for i in items]
-            if self.selected in numbers:
-                sel_idx = numbers.index(self.selected)
+            items = self.issues()
+            self.fix_selection()
+            header = f" {'':1}{'ID':<6} {'SEV':<8} {'STATUS':<12} {'TARGET':<16} TITLE"
+            label = "OPEN ISSUES" if not self.show_all else "ALL ISSUES"
+            _safe_addstr(stdscr, 4, 0, header, bold, w - 1)
+            counter = f"{label} {len(items)}/{counts['total']} "
+            _safe_addstr(stdscr, 4, max(1, w - len(counter) - 1), counter, dim)
+
+            if not items:
+                if self.state is None:
+                    msg = "No data yet. Waiting for the server..." if self.online or self.offline_error is None else "Cannot load issues: " + (self.offline_error or "")
+                elif counts["total"] == 0:
+                    msg = "No issues yet. Press s to scan this host."
+                else:
+                    msg = "No open issues. Press f to show resolved and ignored issues, or s to scan."
+                _safe_addstr(stdscr, list_start + 1, 2, msg, dim, w - 5)
             else:
-                sel_idx = 0
-            for row in range(view_rows):
-                idx = self.offset + row
-                if idx >= len(items):
-                    break
-                issue = items[idx]
-                num = int(issue.get("number", 0))
-                sev = priority_name(issue)
-                status = str(issue.get("status", "todo"))
-                target = target_name(issue)[:15]
-                title = _ascii(issue.get("title", ""))
-                selected = num == self.selected
-                attr = reverse if selected else 0
-                sev_attr = reverse if selected else (pal.attr(sev, 0) | (bold if sev in ("critical", "high") else 0))
-                if status == "canceled" and not selected:
-                    attr |= dim
-                y = list_start + row
-                _safe_addstr(stdscr, y, 0, " " + ("*" if selected else " "), attr | (bold if selected else 0), 2)
-                _safe_addstr(stdscr, y, 2, f"#{num:<5}", attr, 7)
-                _safe_addstr(stdscr, y, 9, f"{sev.upper():<8}", sev_attr, 9)
-                _safe_addstr(stdscr, y, 18, f"{status:<12}", attr, 13)
-                _safe_addstr(stdscr, y, 31, f"{target:<16}", attr | (dim if not selected else 0), 17)
-                title_attr = reverse if selected else (dim if status in ("done", "canceled") else 0)
-                _safe_addstr(stdscr, y, 48, title, title_attr, max(0, w - 49))
-        if len(items) > view_rows:
-            pos = f" {sel_idx + 1}/{len(items)} "
-            _safe_addstr(stdscr, detail_top - 1, max(1, w - len(pos) - 1), pos, dim)
+                numbers = [int(i.get("number", 0)) for i in items]
+                if self.selected in numbers:
+                    sel_idx = numbers.index(self.selected)
+                else:
+                    sel_idx = 0
+                for row in range(view_rows):
+                    idx = self.offset + row
+                    if idx >= len(items):
+                        break
+                    issue = items[idx]
+                    num = int(issue.get("number", 0))
+                    sev = priority_name(issue)
+                    status = str(issue.get("status", "todo"))
+                    target = target_name(issue)[:15]
+                    title = _ascii(issue.get("title", ""))
+                    selected = num == self.selected
+                    attr = reverse if selected else 0
+                    sev_attr = reverse if selected else (pal.attr(sev, 0) | (bold if sev in ("critical", "high") else 0))
+                    if status == "canceled" and not selected:
+                        attr |= dim
+                    y = list_start + row
+                    _safe_addstr(stdscr, y, 0, " " + ("*" if selected else " "), attr | (bold if selected else 0), 2)
+                    _safe_addstr(stdscr, y, 2, f"#{num:<5}", attr, 7)
+                    _safe_addstr(stdscr, y, 9, f"{sev.upper():<8}", sev_attr, 9)
+                    _safe_addstr(stdscr, y, 18, f"{status:<12}", attr, 13)
+                    _safe_addstr(stdscr, y, 31, f"{target:<16}", attr | (dim if not selected else 0), 17)
+                    title_attr = reverse if selected else (dim if status in ("done", "canceled") else 0)
+                    _safe_addstr(stdscr, y, 48, title, title_attr, max(0, w - 49))
+            if len(items) > view_rows:
+                pos = f" {sel_idx + 1}/{len(items)} "
+                _safe_addstr(stdscr, detail_top - 1, max(1, w - len(pos) - 1), pos, dim)
 
         # Detail panel
         _hline(stdscr, detail_top, "-", dim)
-        issue = self.selected_issue()
-        detail = detail_lines(issue, w, max(1, detail_h - 1))
-        for idx, line in enumerate(detail[: detail_h - 1]):
-            attr = bold if idx == 0 else 0
-            if idx == 0 and issue:
-                attr |= self.palette.attr(priority_name(issue), 0)
-            _safe_addstr(stdscr, detail_top + 1 + idx, 1, line, attr, w - 3)
+        if view == "watch":
+            witem = self.selected_watch_item()
+            detail = watch_detail_lines(witem, max(30, w - 4))
+            for idx, line in enumerate(detail[: detail_h - 1]):
+                attr = bold if idx == 0 else 0
+                if idx == 0 and witem:
+                    attr |= self.palette.attr(str(witem.get("severity") or "info"), 0)
+                _safe_addstr(stdscr, detail_top + 1 + idx, 1, line, attr, w - 3)
+        else:
+            issue = self.selected_issue()
+            detail = detail_lines(issue, w, max(1, detail_h - 1))
+            for idx, line in enumerate(detail[: detail_h - 1]):
+                attr = bold if idx == 0 else 0
+                if idx == 0 and issue:
+                    attr |= self.palette.attr(priority_name(issue), 0)
+                _safe_addstr(stdscr, detail_top + 1 + idx, 1, line, attr, w - 3)
 
         # Footer
-        keys = " Enter details  s scan  p patch  P all  i ignore  a auto  f filter  r refresh  ? help  q quit "
+        if view == "watch":
+            keys = " w issues  1 all  2 KEV  3 NVD  4 news  Enter details  s scan  r refresh  ? help  q quit "
+        else:
+            keys = " Enter details  s scan  p patch  P all  i ignore  a auto  w watch  f filter  r refresh  ? help  q quit "
         if self.notice and time.monotonic() < self.notice_until:
             footer = " " + self.notice + " "
             _safe_addstr(stdscr, h - 1, 0, footer.ljust(w - 1), reverse | bold, w - 1)
@@ -580,7 +880,7 @@ class TuiApp:
             _safe_addstr(stdscr, h - 1, 0, keys.ljust(w - 1), reverse, w - 1)
 
         if self.dialog:
-            if self.dialog.get("kind") == "detail":
+            if self.dialog.get("kind") in ("detail", "watch_detail"):
                 self.draw_detail_dialog(self.dialog)
             else:
                 self.draw_dialog(self.dialog)
@@ -600,11 +900,15 @@ class TuiApp:
         inner_w = max(1, box_w - 4)
         top = "+" + "-" * (box_w - 2) + "+"
         _safe_addstr(stdscr, 0, 0, top, border_attr, box_w)
-        issue = self.issue_by_number(int(dialog.get("number") or 0))
-        if issue:
-            head = f" CVE DETAILS  #{issue.get('number')}  [{priority_name(issue).upper()}]  {issue.get('status', 'todo')} "
+        if dialog.get("kind") == "watch_detail":
+            witem = dialog.get("item") or {}
+            head = f" WATCH DETAILS  [{str(witem.get('kind') or 'watch').upper()}]  [{str(witem.get('severity') or 'info').upper()}] "
         else:
-            head = " CVE DETAILS "
+            issue = self.issue_by_number(int(dialog.get("number") or 0))
+            if issue:
+                head = f" CVE DETAILS  #{issue.get('number')}  [{priority_name(issue).upper()}]  {issue.get('status', 'todo')} "
+            else:
+                head = " CVE DETAILS "
         _safe_addstr(stdscr, 1, 0, "| " + head.center(inner_w)[:inner_w] + " |", curses.A_BOLD, box_w)
         _safe_addstr(stdscr, 2, 0, top, border_attr, box_w)
         for row in range(inner_h):
@@ -652,6 +956,8 @@ class TuiApp:
 
     def detail_dialog_lines(self, dialog: Dict[str, Any]) -> List[str]:
         _, w = self.stdscr.getmaxyx()
+        if dialog.get("kind") == "watch_detail":
+            return watch_detail_lines(dialog.get("item"), max(30, w - 6))
         issue = self.issue_by_number(int(dialog.get("number") or 0))
         return full_detail_lines(issue, max(30, w - 6))
 
@@ -660,7 +966,7 @@ class TuiApp:
         return max(1, h - 5)
 
     def scroll_detail(self, delta: int) -> None:
-        if not self.dialog or self.dialog.get("kind") != "detail":
+        if not self.dialog or self.dialog.get("kind") not in ("detail", "watch_detail"):
             return
         total = len(self.detail_dialog_lines(self.dialog))
         max_scroll = max(0, total - self.detail_view_rows())
@@ -692,21 +998,38 @@ class TuiApp:
         wheel_up = getattr(curses, "BUTTON4_PRESSED", 0)
         wheel_down = getattr(curses, "BUTTON5_PRESSED", 0)
         if self.dialog:
-            if self.dialog.get("kind") == "detail":
+            if self.dialog.get("kind") in ("detail", "watch_detail"):
                 if wheel_up and bstate & wheel_up:
                     self.scroll_detail(-3)
                 elif wheel_down and bstate & wheel_down:
                     self.scroll_detail(3)
             return
+        view = getattr(self, "view", "issues")
         if wheel_up and bstate & wheel_up:
-            self.move(-3)
+            if view == "watch":
+                self.move_watch(-3)
+            else:
+                self.move(-3)
             return
         if wheel_down and bstate & wheel_down:
-            self.move(3)
+            if view == "watch":
+                self.move_watch(3)
+            else:
+                self.move(3)
             return
         double = bstate & getattr(curses, "BUTTON1_DOUBLE_CLICKED", 0)
         single = bstate & (getattr(curses, "BUTTON1_CLICKED", 0) | getattr(curses, "BUTTON1_PRESSED", 0))
         if not (single or double):
+            return
+        if view == "watch":
+            item_id = self.watch_item_at_row(int(y))
+            if item_id is None:
+                return
+            was_selected = str(getattr(self, "watch_selected", None)) == item_id
+            self.watch_selected = item_id
+            self.fix_watch_selection()
+            if double or (single and was_selected):
+                self.open_watch_detail(self.selected_watch_item())
             return
         number = self.issue_at_row(int(y))
         if number is None:
@@ -863,6 +1186,8 @@ class TuiApp:
             [
                 "j/k or arrows   move selection      g/G  first/last",
                 "Enter           open full issue/CVE details (scroll with arrows/wheel)",
+                "w               switch between Tracker issues and Security Watch Center",
+                "1 2 3 4         in Watch Center: All / KEV / NVD / News feeds",
                 "Mouse           click a row to select; click again or double-click for details",
                 "s               scan this host now",
                 "p               patch selected issue (asks to confirm)",
@@ -879,6 +1204,9 @@ class TuiApp:
         )
 
     def move(self, delta: int) -> None:
+        if getattr(self, "view", "issues") == "watch":
+            self.move_watch(delta)
+            return
         items = self.issues()
         if not items:
             return
@@ -891,6 +1219,9 @@ class TuiApp:
         self.fix_selection()
 
     def move_edge(self, end: bool) -> None:
+        if getattr(self, "view", "issues") == "watch":
+            self.move_watch_edge(end)
+            return
         items = self.issues()
         if not items:
             return
@@ -902,7 +1233,7 @@ class TuiApp:
     def handle_key(self, ch: Any) -> None:
         if self.dialog:
             dialog = self.dialog
-            if dialog.get("kind") == "detail":
+            if dialog.get("kind") in ("detail", "watch_detail"):
                 page = self.detail_view_rows()
                 total = len(self.detail_dialog_lines(dialog))
                 max_scroll = max(0, total - page)
@@ -934,6 +1265,28 @@ class TuiApp:
                 if ch not in (-1, curses.KEY_RESIZE):
                     self.dialog = None
             return
+        if ch == ord("w"):
+            self.toggle_view()
+            return
+        if getattr(self, "view", "issues") == "watch":
+            if ch == ord("1"):
+                self.set_watch_filter("all")
+                return
+            if ch == ord("2"):
+                self.set_watch_filter("kev")
+                return
+            if ch == ord("3"):
+                self.set_watch_filter("nvd")
+                return
+            if ch == ord("4"):
+                self.set_watch_filter("news")
+                return
+            if ch in (ord("p"), ord("P"), ord("i")):
+                self.flash("Press w to switch to Issues before patching or ignoring.")
+                return
+            if ch == ord("f"):
+                self.flash("Watch filters: 1 All  2 KEV  3 NVD  4 News")
+                return
         if ch in (ord("q"), ord("Q")):
             self.running = False
         elif ch in (ord("j"), curses.KEY_DOWN):
@@ -945,7 +1298,10 @@ class TuiApp:
         elif ch == ord("G"):
             self.move_edge(True)
         elif ch in (10, 13, curses.KEY_ENTER):
-            self.open_detail()
+            if getattr(self, "view", "issues") == "watch":
+                self.open_watch_detail()
+            else:
+                self.open_detail()
         elif ch == getattr(curses, "KEY_MOUSE", -999):
             try:
                 self.handle_mouse(curses.getmouse())
@@ -969,7 +1325,10 @@ class TuiApp:
         elif ch == ord("?"):
             self.open_help()
         elif ch == curses.KEY_RESIZE:
-            self.fix_selection()
+            if getattr(self, "view", "issues") == "watch":
+                self.fix_watch_selection()
+            else:
+                self.fix_selection()
 
     def run(self) -> None:
         self.stdscr.timeout(200)

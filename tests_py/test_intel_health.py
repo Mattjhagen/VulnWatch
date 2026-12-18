@@ -573,6 +573,33 @@ class IntelScanTests(unittest.TestCase):
         self.assertEqual(len([f for f in findings if f["source"] == "intel:news"]), 1)
         self.assertFalse(any("FooWidget" in f["title"] for f in findings))
 
+    def test_watch_snapshot_keeps_all_fetched_items_matched_or_not(self) -> None:
+        watch: Dict[str, Any] = {}
+        findings, sources = scan_intel(self.inv, sample_intel(), cache=None, watch=watch)
+        self.assertEqual(len(findings), 3)
+        self.assertEqual(len(watch["kev"]), 2)
+        self.assertEqual(len(watch["nvd"]), 3)
+        self.assertEqual(len(watch["news"]), 4)
+        self.assertGreater(watch["updatedAt"], 0)
+        self.assertIn("intel:kev", watch["sources"])
+        barracuda = next(i for i in watch["kev"] if i["vendor"] == "Barracuda Networks")
+        self.assertFalse(barracuda["matched"])
+        self.assertEqual(barracuda["kind"], "kev")
+        foom = next(i for i in watch["nvd"] if i["cve"] == "CVE-2026-20004")
+        self.assertFalse(foom["matched"])
+        self.assertEqual(foom["kind"], "nvd")
+        php_dup = next(i for i in watch["nvd"] if i["cve"] == "CVE-2026-20001")
+        self.assertTrue(php_dup["inKev"])
+        nginx_news = next(i for i in watch["news"] if "nginx" in i["title"].lower())
+        self.assertTrue(nginx_news["matched"])
+        self.assertIn("nginx", nginx_news["matchedKeywords"])
+        self.assertEqual(len({i["id"] for i in watch["news"]}), len(watch["news"]))
+        for bucket in ("kev", "nvd", "news"):
+            for item in watch[bucket]:
+                self.assertTrue(item["id"])
+                self.assertIsInstance(item["publishedAt"], int)
+                self.assertIsInstance(item["matched"], bool)
+
     def test_intel_adds_label_and_failed_sources_preserve_old_issues(self) -> None:
         findings, sources = scan_intel(self.inv, sample_intel(), cache=None)
         completed = [k for k, v in sources.items() if v["ok"]]
@@ -666,6 +693,9 @@ class IntelScanTests(unittest.TestCase):
             intel_cache=cache,
         )
         self.assertTrue(result["sources"]["php"]["ok"])
+        self.assertEqual(len(result["watch"]["kev"]), 2)
+        self.assertEqual(len(result["watch"]["nvd"]), 3)
+        self.assertEqual(len(result["watch"]["news"]), 4)
         self.assertFalse(result["sources"]["osv"]["ok"])
         self.assertTrue(result["sources"]["intel:kev"]["ok"])
         self.assertTrue(result["sources"]["intel:nvd"]["ok"])
@@ -1005,6 +1035,12 @@ class ServiceHealthTests(unittest.TestCase):
         logs = self._log_text(activity)
         self.assertIn("Health baseline before patch", logs)
         self.assertIn("Health check passed after patch", logs)
+        # The watch snapshot is saved for the TUI Security Watch Center.
+        watch = service.get_watch()
+        self.assertEqual(len(watch["kev"]), 1)
+        self.assertEqual(watch["kev"][0]["cve"], "CVE-2026-20001")
+        self.assertTrue(watch["kev"][0]["matched"])
+        self.assertGreater(watch["updatedAt"], 0)
 
 
 class ConfigTests(unittest.TestCase):

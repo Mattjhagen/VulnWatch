@@ -166,6 +166,8 @@ class Handler(BaseHTTPRequestHandler):
                     self._json(200, self.server.service.get_state(), send_body)
                 elif path == "/api/activity":
                     self._json(200, self.server.service.activity_snapshot(), send_body)
+                elif path == "/api/watch":
+                    self._json(200, self.server.service.get_watch(), send_body)
                 elif path == "/api/settings":
                     self._json(200, self.server.service.get_settings(), send_body)
                 elif path == "/api/runs":

@@ -842,6 +842,7 @@ def scan_host(
     intel: Any = None,
     intel_cache: Optional[IntelCache] = None,
     inventory: Optional[Dict[str, Any]] = None,
+    watch_out: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Run all checks that apply to this host.
 
@@ -913,12 +914,17 @@ def scan_host(
                 LOG.exception("OSV package scan failed")
                 sources["osv"] = {"ok": False, "note": f"OS package check failed; kept existing package issues: {exc}"}
 
-    # CVE and security-news watch matched against the host inventory.
+    # CVE and security-news watch matched against the host inventory. The
+    # watch bucket also keeps every fetched feed item for the TUI watch center.
+    intel_watch: Optional[Dict[str, Any]] = None
     if intel is not None:
+        intel_watch = watch_out if watch_out is not None else {}
         try:
             if inventory is None:
                 inventory = collect_inventory(host, installed, pm)
-            intel_findings, intel_sources = scan_intel(inventory, intel, intel_cache, scaled(0.72, 0.99))
+            intel_findings, intel_sources = scan_intel(
+                inventory, intel, intel_cache, scaled(0.72, 0.99), watch=intel_watch
+            )
             findings.extend(intel_findings)
             sources.update(intel_sources)
         except Exception as exc:
@@ -926,4 +932,7 @@ def scan_host(
             for key in ("intel:kev", "intel:nvd", "intel:news"):
                 sources[key] = {"ok": False, "note": f"CVE/news check failed; kept existing intel issues: {exc}"}
     outer(1.0, "Scan complete")
-    return {"findings": findings, "sources": sources}
+    result: Dict[str, Any] = {"findings": findings, "sources": sources}
+    if intel_watch:
+        result["watch"] = intel_watch
+    return result

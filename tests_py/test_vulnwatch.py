@@ -848,6 +848,10 @@ class ApiTests(unittest.TestCase):
         health = client.health()
         self.assertTrue(health["ok"])
         self.assertEqual(health["name"], "vulnwatch")
+        watch = client.watch()
+        self.assertEqual(watch["kev"], [])
+        self.assertEqual(watch["nvd"], [])
+        self.assertEqual(watch["news"], [])
         state = client.state()
         self.assertEqual(state["issues"], [])
         self.assertEqual(state["workspace"], "r510-test Security")
@@ -1115,6 +1119,163 @@ class TuiTests(unittest.TestCase):
         manual_detail = tui.detail_lines(items[2], 100, 8)
         self.assertTrue(any("MANUAL:" in line for line in manual_detail))
         self.assertEqual(tui.detail_lines(None, 100), ["No issue selected."])
+
+    def test_watch_center_helpers_navigation_and_mouse(self) -> None:
+        import curses
+
+        watch = {
+            "updatedAt": 5000,
+            "kev": [
+                {
+                    "id": "kev:CVE-2026-40001",
+                    "kind": "kev",
+                    "title": "KEV: PHP remote code execution",
+                    "cve": "CVE-2026-40001",
+                    "severity": "critical",
+                    "vendor": "PHP Group",
+                    "product": "PHP",
+                    "description": "Known exploited PHP flaw.",
+                    "action": "Apply vendor updates.",
+                    "dueDate": "2027-01-07",
+                    "ransomware": "Known",
+                    "published": "2026-12-17",
+                    "publishedAt": 2000,
+                    "matched": True,
+                    "matchedKeywords": ["php"],
+                    "matchedPackages": ["php8.4-cli"],
+                    "link": "https://www.cisa.gov/known-exploited-vulnerabilities-catalog",
+                },
+                {
+                    "id": "kev:CVE-2026-40002",
+                    "kind": "kev",
+                    "title": "KEV: Unrelated appliance flaw",
+                    "cve": "CVE-2026-40002",
+                    "severity": "critical",
+                    "vendor": "Other",
+                    "product": "Appliance",
+                    "description": "A flaw in an appliance this host does not run.",
+                    "published": "2026-12-15",
+                    "publishedAt": 500,
+                    "matched": False,
+                    "link": "https://www.cisa.gov/known-exploited-vulnerabilities-catalog",
+                },
+            ],
+            "nvd": [
+                {
+                    "id": "nvd:CVE-2026-40003",
+                    "kind": "nvd",
+                    "title": "CVE-2026-40003: Recent critical CVE",
+                    "cve": "CVE-2026-40003",
+                    "severity": "critical",
+                    "description": "A recent critical CVE in some product.",
+                    "published": "2026-12-18T09:00:00.000",
+                    "publishedAt": 1500,
+                    "matched": False,
+                    "link": "https://nvd.nist.gov/vuln/detail/CVE-2026-40003",
+                }
+            ],
+            "news": [
+                {
+                    "id": "news:abc123",
+                    "kind": "news",
+                    "title": "Attackers exploit nginx flaw",
+                    "feed": "The Hacker News",
+                    "summary": "Security teams report active attacks against nginx.",
+                    "cves": ["CVE-2026-40004"],
+                    "cve": "CVE-2026-40004",
+                    "severity": "high",
+                    "published": "2026-12-18T10:00:00+00:00",
+                    "publishedAt": 3000,
+                    "matched": True,
+                    "matchedKeywords": ["nginx"],
+                    "link": "https://example.com/nginx",
+                }
+            ],
+            "sources": {},
+        }
+        all_items = tui.watch_items(watch, "all")
+        self.assertEqual([i["id"] for i in all_items], ["news:abc123", "kev:CVE-2026-40001", "nvd:CVE-2026-40003", "kev:CVE-2026-40002"])
+        self.assertEqual([i["id"] for i in tui.watch_items(watch, "kev")], ["kev:CVE-2026-40001", "kev:CVE-2026-40002"])
+        self.assertEqual(len(tui.watch_items(watch, "nvd")), 1)
+        self.assertEqual(len(tui.watch_items(watch, "news")), 1)
+        self.assertEqual(tui.watch_counts(watch), {"all": 4, "kev": 2, "nvd": 1, "news": 1, "matched": 2})
+
+        kev_detail = "\n".join(tui.watch_detail_lines(tui.watch_items(watch, "kev")[0], 70))
+        for expected in (
+            "CISA Known Exploited Vulnerability",
+            "CVE: CVE-2026-40001",
+            "Vendor: PHP Group",
+            "Product: PHP",
+            "Known ransomware use: Known",
+            "Required action: Apply vendor updates.",
+            "Matches this host: YES",
+            "php8.4-cli",
+            "DESCRIPTION",
+            "Known exploited PHP flaw.",
+            "CVE record: https://www.cve.org/CVERecord?id=CVE-2026-40001",
+        ):
+            self.assertIn(expected, kev_detail)
+        news_detail = "\n".join(tui.watch_detail_lines(tui.watch_items(watch, "news")[0], 70))
+        self.assertIn("SUMMARY", news_detail)
+        self.assertIn("Feed: The Hacker News", news_detail)
+        self.assertIn("https://example.com/nginx", news_detail)
+        self.assertIn("Matches this host: YES", news_detail)
+        unmatched = "\n".join(tui.watch_detail_lines(tui.watch_items(watch, "nvd")[0], 70))
+        self.assertIn("Matches this host: no", unmatched)
+        self.assertEqual(tui.watch_detail_lines(None), ["No watch item selected."])
+
+        class Screen:
+            def getmaxyx(self):
+                return (30, 100)
+
+        state, _ = self._state()
+        app = object.__new__(tui.TuiApp)
+        app.stdscr = Screen()
+        app.state = state
+        app.show_all = False
+        app.selected = 4
+        app.offset = 0
+        app.dialog = None
+        app.notice = None
+        app.notice_until = 0.0
+        app.activity = {}
+        app.view = "watch"
+        app.watch = watch
+        app.watch_filter = "all"
+        app.watch_selected = None
+        app.watch_offset = 0
+        app.watch_error = None
+        app.fix_watch_selection()
+        self.assertEqual(app.watch_selected, "news:abc123")
+        app.handle_key(ord("2"))
+        self.assertEqual(app.watch_filter, "kev")
+        self.assertEqual(app.watch_selected, "kev:CVE-2026-40001")
+        app.handle_key(ord("j"))
+        self.assertEqual(app.watch_selected, "kev:CVE-2026-40002")
+        app.handle_key(ord("g"))
+        self.assertEqual(app.watch_selected, "kev:CVE-2026-40001")
+        app.handle_key(10)  # Enter opens watch details
+        self.assertEqual(app.dialog["kind"], "watch_detail")
+        self.assertEqual(app.dialog["item"]["id"], "kev:CVE-2026-40001")
+        app.handle_key(ord("q"))
+        self.assertIsNone(app.dialog)
+
+        app.handle_key(ord("1"))
+        self.assertEqual(app.watch_filter, "all")
+        click = getattr(curses, "BUTTON1_CLICKED", 0)
+        if click:
+            app.watch_offset = 0
+            app.handle_mouse((0, 5, 6, 0, click))  # second row = kev:CVE-2026-40001
+            self.assertEqual(app.watch_selected, "kev:CVE-2026-40001")
+            self.assertIsNone(app.dialog)
+            app.handle_mouse((0, 5, 6, 0, click))
+            self.assertEqual(app.dialog["kind"], "watch_detail")
+            self.assertEqual(app.dialog["item"]["id"], "kev:CVE-2026-40001")
+
+        app.dialog = None
+        app.handle_key(ord("w"))  # back to tracker issues
+        self.assertEqual(app.view, "issues")
+        self.assertEqual(app.selected, 4)
 
     def test_full_details_dialog_scroll_and_mouse_clicks(self) -> None:
         import curses

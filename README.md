@@ -15,6 +15,7 @@ It replaces the browser-only demo store with a small Python server on the R510. 
   - Security news RSS/Atom feeds: The Hacker News, BleepingComputer, SANS ISC and The Register Security. Only recent items that mention software found on this host become issues.
   - Matched items get an **Intel** label. KEV matches are critical; news matches are high. If the matched keyword maps to an installed package, the issue gets an apt/dnf/apk upgrade plan for that package. Otherwise it is a manual item (for example a container image or an application without a matching package).
   - Raw feed data is cached in `<data-dir>/intel_cache.json` for 30 minutes (`VULNWATCH_INTEL_TTL`). A failed or partial feed is reported as incomplete, keeps old issues from that feed open, and uses stale cached data when available. A failed feed is never treated as "no vulnerabilities".
+  - Each completed scan saves a **watch snapshot** of all fetched KEV, NVD and news items, including items that do not match this host. The TUI Security Watch Center shows this snapshot, and `GET /api/watch` serves it. It is a view of recent live feeds, not a full historical CVE database.
 
 CVE/news matching is keyword-based and **does not check whether the installed version is affected** the way the PHP and OSV checks do. Treat a KEV/NVD/news issue as a lead: check the linked advisory, then let the package upgrade or manual fix handle it. It also does **not** scan application source code, arbitrary language dependencies, Windows hosts, or network devices.
 
@@ -124,13 +125,28 @@ If you set `VULNWATCH_TOKEN`, the TUI and CLI need `VULNWATCH_TOKEN` in their en
 ## Terminal UI
 
 ```text
- s scan   p patch   P patch all   i ignore   a auto   f filter   r refresh   ? help   q quit
- j/k or arrows move    g/G first/last    Enter open full issue/CVE details
+Tracker issues:  s scan  p patch  P patch all  i ignore  a auto  f filter  w watch  r refresh  ? help  q quit
+Watch Center:    w issues  1 all  2 KEV  3 NVD  4 news  Enter details  s scan  a auto  r refresh  ? help  q quit
+j/k or arrows move    g/G first/last    Enter open full issue/watch details
 ```
 
 CVE and issue details come from the live scans, not from a bundled CVE file: OSV package advisories, CISA KEV, NVD, security news and the PHP advisory list. Each scan refreshes them (raw intel feeds are cached for 30 minutes; OSV details for 7 days). The TUI shows the details stored by the last scan.
 
 Press `Enter` on an issue, or click the selected issue with the mouse (double-click also works), to open the full detail view. It shows the title, CVE, source, fixed version, patch plan, full description and audit comments. Scroll with Up/Down, PageUp/PageDown, Home/End, or the mouse wheel. Press `Enter`, `Esc` or `q` to close it. For mouse clicks inside tmux, add `set -g mouse on` to `~/.tmux.conf`, then reload tmux (`tmux source-file ~/.tmux.conf`).
+
+### Security Watch Center
+
+Press `w` to switch the TUI between the tracker issues and the Security Watch Center. The Watch Center lists **all items from the latest scan's feed snapshot**, not only items that match installed software:
+
+- `1` All, `2` KEV (CISA Known Exploited Vulnerabilities), `3` NVD (recent critical CVEs), `4` News (security news feeds)
+- Rows show kind, severity, publish date, a `HOST` marker when the item matches this host, and the title
+- A `HOST n` count in the header shows how many fetched items match this host
+- `j/k` or arrows move, `g/G` go to the first/last item, and mouse clicks select a row
+- `Enter`, a second click, or a double-click opens **Watch details**: full description or news summary, CVE IDs, vendor/product, required action, due date, ransomware status, matched host keywords and packages, and links
+- Scroll details with Up/Down, PageUp/PageDown, Home/End, or the mouse wheel; close with `Enter`, `Esc` or `q`
+- `s` starts a scan, `r` refreshes, and `a` changes auto-patch mode. Patching and ignoring stay in the tracker issues view; press `w` to go back.
+
+The Watch Center uses the last scan's saved snapshot. It shows recent live feeds, not a full historical CVE database: KEV entries from the last `VULNWATCH_KEV_DAYS` (45) days, NVD critical CVEs from the last `VULNWATCH_NVD_DAYS` (3) days, and news from the last `VULNWATCH_NEWS_DAYS` (14) days. Run a scan to refresh it.
 
 The TUI shows:
 
@@ -138,6 +154,7 @@ The TUI shows:
 - a live progress bar and the current scan/patch step (or the last result/error)
 - open issues sorted by severity (press `f` for resolved and ignored issues)
 - a detail panel with the CVE/package, fixed version, patch plan and last comment
+- the Security Watch Center with all fetched KEV/NVD/news items and full watch details
 - confirmations before patching or ignoring; patch operations continue on the server if you quit the TUI
 
 `q` only closes the TUI. Scans and patches keep running in the systemd service.
@@ -150,6 +167,7 @@ All responses are JSON. `POST`/`PUT` bodies are JSON with `Content-Length`; bodi
 | --- | --- | --- |
 | GET | `/api/health` | Liveness, version, hostname, current activity summary (no auth) |
 | GET | `/api/state` | Full tracker workspace (`issues`, `members`, `labels`, `notices`, …) |
+| GET | `/api/watch` | Latest Security Watch snapshot: `updatedAt`, `kev`, `nvd`, `news`, `sources` |
 | PUT | `/api/state` | Save browser edits; scanner-controlled fields are preserved by the server |
 | GET | `/api/activity` | Progress, recent logs, counts, settings, last scan |
 | GET | `/api/runs?limit=20` | Recent scan/patch history with logs |
@@ -166,6 +184,7 @@ Scanner issues are owned by the server. From the web tracker you can change stat
 - SQLite database: `<data-dir>/vulnwatch.sqlite3` (`state`, `settings`, `runs`). Default local dir is `~/.local/share/vulnwatch`; the systemd unit uses `/var/lib/vulnwatch`.
 - OSV detail cache: `<data-dir>/osv_cache.json` (7-day TTL).
 - Threat-intel cache: `<data-dir>/intel_cache.json` (30-minute TTL by default). It stores raw KEV, NVD and news items, not tracker state.
+- Watch snapshot: the latest scan stores all fetched KEV/NVD/news watch items in the SQLite `settings` table under `watch_snapshot`; the TUI Watch Center and `GET /api/watch` read it.
 - Issue lifecycle: new findings open as **Todo**; user-moved issues keep their status; a **Done** issue reopens if still detected; an issue missing from a completed source scan becomes **Done** automatically. If OSV, a package source or an intel feed (KEV, NVD, news) fails, issues from that source are left untouched instead of being closed by an incomplete scan.
 - Intel issue fingerprints are `intel:kev:<CVE>`, `intel:nvd:<CVE>` and `intel:news:<hash of link or title>`. Issues whose CVE later appears in a higher-priority feed are not duplicated: KEV covers NVD, and KEV/NVD cover the same CVE in news.
 - PHP advisory data lives in `server/vulnwatch/advisories.py` (sources: PHP 17 Dec 2026 security release and the linked GHSA advisories). Update that file when PHP publishes new advisories.
@@ -180,7 +199,7 @@ PYTHONPATH=server python3 -m unittest discover -s tests_py -v
 bash -n scripts/install-r510.sh
 ```
 
-The Python suite covers version rules, PHP runtime detection (CLI, FPM, `mod_php`, Docker), changelog backports, OSV aggregation and CVSS scoring, reconciliation, browser-state merging, package-manager command construction and safeguards, service auto-patch plus verification, token auth, the HTTP API/static server, TUI formatting, host inventory and hosted-site parsing, KEV/NVD/news feed parsing and matching, intel cache and failure handling, preflight blocks, baseline health capture, restart recovery and health-failure handling.
+The Python suite covers version rules, PHP runtime detection (CLI, FPM, `mod_php`, Docker), changelog backports, OSV aggregation and CVSS scoring, reconciliation, browser-state merging, package-manager command construction and safeguards, service auto-patch plus verification, token auth, the HTTP API/static server, TUI formatting and the Security Watch Center (filters, navigation, mouse and detail dialog), host inventory and hosted-site parsing, KEV/NVD/news feed parsing and matching, watch snapshot contents, intel cache and failure handling, preflight blocks, baseline health capture, restart recovery and health-failure handling.
 
 ## Layout
 

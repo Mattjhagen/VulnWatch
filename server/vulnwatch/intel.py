@@ -420,20 +420,41 @@ def _matched_text(matched: List[str], packages: List[str]) -> str:
     return text
 
 
+def _date_ms(value: Any) -> int:
+    text = str(value or "").strip()
+    if not text:
+        return 0
+    try:
+        dt = datetime.strptime(text[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        return int(dt.timestamp() * 1000)
+    except ValueError:
+        pass
+    parsed = _parse_datetime(text)
+    return int(parsed.timestamp() * 1000) if parsed is not None else 0
+
+
 def scan_intel(
     inventory: Dict[str, Any],
     intel: Any,
     cache: Optional[IntelCache] = None,
     progress: Optional[Progress] = None,
     now: Optional[datetime] = None,
+    watch: Optional[Dict[str, Any]] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Dict[str, Any]]]:
-    """Fetch feeds and build findings only for software on this host."""
+    """Fetch feeds and build findings only for software on this host.
+
+    When `watch` is given, it is filled with every fetched KEV, NVD and news
+    item (matched or not) for the TUI Security Watch Center.
+    """
     def tick(fraction: float, message: str) -> None:
         if progress:
             progress(max(0.0, min(1.0, fraction)), message)
 
     findings: List[Dict[str, Any]] = []
     sources: Dict[str, Dict[str, Any]] = {}
+    kev_watch: List[Dict[str, Any]] = []
+    nvd_watch: List[Dict[str, Any]] = []
+    news_watch: List[Dict[str, Any]] = []
     keywords = inventory.get("keywords") or []
     sites = inventory.get("sites") or []
     if not keywords and not sites and not inventory.get("systemd_units"):
@@ -464,10 +485,32 @@ def scan_intel(
         cve = str(item.get("cve", "")).upper()
         text = " ".join(str(item.get(k, "")) for k in ("vendor", "product", "name", "description"))
         matched = match_keywords(text, inventory)
-        if not matched:
-            continue
         packages = packages_for_keywords(matched, inventory)
         title = f"{cve}: {item.get('vendor', '')} {item.get('product', '')} - {item.get('name', 'known exploited vulnerability')}".replace("  ", " ")
+        if cve:
+            kev_watch.append(
+                {
+                    "id": f"kev:{cve}",
+                    "kind": "kev",
+                    "title": title,
+                    "cve": cve,
+                    "severity": "critical",
+                    "vendor": str(item.get("vendor") or ""),
+                    "product": str(item.get("product") or ""),
+                    "description": str(item.get("description") or ""),
+                    "action": str(item.get("action") or ""),
+                    "dueDate": str(item.get("dueDate") or ""),
+                    "ransomware": str(item.get("ransomware") or "Unknown"),
+                    "published": str(item.get("dateAdded") or ""),
+                    "publishedAt": _date_ms(item.get("dateAdded")),
+                    "matched": bool(matched),
+                    "matchedKeywords": matched,
+                    "matchedPackages": packages,
+                    "link": KEV_URL,
+                }
+            )
+        if not matched:
+            continue
         lines = [
             f"CISA added {cve} to the Known Exploited Vulnerabilities catalog on {item.get('dateAdded') or 'an unknown date'}.",
             "",
@@ -498,18 +541,41 @@ def scan_intel(
     nvd_findings: List[Dict[str, Any]] = []
     for item in nvd_items:
         cve = str(item.get("cve", "")).upper()
-        if not cve or cve in kev_cves:
+        if not cve:
             continue
         description = str(item.get("description") or "")
         matched = match_keywords(description, inventory)
-        if not matched:
-            continue
-        covered_cves.add(cve)
         severity = str(item.get("severity") or "critical").lower()
         if severity not in ("critical", "high", "medium", "low"):
             severity = "critical"
         packages = packages_for_keywords(matched, inventory)
         score = item.get("score")
+        published = str(item.get("published") or "")
+        snippet = " ".join(description.split())[:140]
+        watch_title = f"{cve}: {snippet}" if snippet else f"{cve}: recent {severity} CVE"
+        nvd_watch.append(
+            {
+                "id": f"nvd:{cve}",
+                "kind": "nvd",
+                "title": watch_title,
+                "cve": cve,
+                "severity": severity,
+                "score": score,
+                "description": description,
+                "published": published,
+                "publishedAt": _date_ms(published),
+                "inKev": cve in kev_cves,
+                "matched": bool(matched),
+                "matchedKeywords": matched,
+                "matchedPackages": packages,
+                "link": f"https://nvd.nist.gov/vuln/detail/{cve}",
+            }
+        )
+        if cve in kev_cves:
+            continue
+        if not matched:
+            continue
+        covered_cves.add(cve)
         title = f"{cve}: {matched[0]} - recent {severity} CVE (NVD)"
         lines = [
             f"NVD published this {severity} CVE on {str(item.get('published') or '')[:10] or 'recently'}.",
@@ -561,6 +627,49 @@ def scan_intel(
                 cache.put("news", fetched)
             news_note = f"Security news: fetched {len(fetched)} item(s) from {len(getattr(intel, 'feeds', []) or []) or 'all'} feed(s)."
     sources["intel:news"] = {"ok": news_ok, "note": news_note}
+
+    # Every unique news item goes into the watch center, matched or not.
+    seen_watch_titles: Set[str] = set()
+    seen_watch_ids: Set[str] = set()
+    for item in news_items:
+        title = str(item.get("title") or "").strip()
+        if not title:
+            continue
+        watch_title_key = re.sub(r"[^a-z0-9]+", " ", title.lower()).strip()
+        if watch_title_key in seen_watch_titles:
+            continue
+        seen_watch_titles.add(watch_title_key)
+        summary = str(item.get("summary") or "")
+        text = title + " " + summary
+        cves = _extract_cves(text)
+        matched = match_keywords(text, inventory)
+        link = str(item.get("link") or "")
+        watch_key = hashlib.sha1((link or title).encode("utf-8", "replace")).hexdigest()[:16]
+        if watch_key in seen_watch_ids:
+            continue
+        seen_watch_ids.add(watch_key)
+        published = str(item.get("published") or "")
+        watch_severity = "critical" if any(c in kev_cves for c in cves) else ("high" if (matched or cves) else "info")
+        news_watch.append(
+            {
+                "id": f"news:{watch_key}",
+                "kind": "news",
+                "title": title,
+                "feed": str(item.get("feed") or ""),
+                "summary": summary,
+                "cves": cves,
+                "cve": cves[0] if len(cves) == 1 else None,
+                "severity": watch_severity,
+                "published": published,
+                "publishedAt": int(item.get("publishedAt") or 0) or _date_ms(published),
+                "matched": bool(matched),
+                "matchedKeywords": matched,
+                "matchedPackages": packages_for_keywords(matched, inventory),
+                "link": link,
+            }
+        )
+        if len(news_watch) >= 200:
+            break
 
     seen_titles: Set[str] = set()
     seen_fps: Set[str] = set()
@@ -619,5 +728,16 @@ def scan_intel(
     sources["intel:kev"]["note"] += f" {len(kev_findings)} matched this host."
     sources["intel:nvd"]["note"] += f" {len(nvd_findings)} matched this host."
     sources["intel:news"]["note"] += f" {len(news_findings)} matched this host."
+    if watch is not None:
+        watch.clear()
+        watch.update(
+            {
+                "updatedAt": int(time.time() * 1000),
+                "kev": kev_watch[:200],
+                "nvd": nvd_watch[:150],
+                "news": news_watch[:200],
+                "sources": {key: dict(value) for key, value in sources.items()},
+            }
+        )
     tick(1.0, "CVE and news check complete")
     return findings, sources
