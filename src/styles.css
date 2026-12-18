@@ -126,6 +126,13 @@
   @keyframes blink {
     50% { opacity: 0; }
   }
+  @keyframes ops-dash {
+    to { stroke-dashoffset: -24; }
+  }
+  @keyframes ops-ping {
+    0% { opacity: 0.5; transform: scale(0.97); }
+    70%, 100% { opacity: 0; transform: scale(1.08); }
+  }
 }
 
 /*
@@ -237,6 +244,16 @@
       linear-gradient(var(--c-line) 1px, transparent 1px),
       linear-gradient(90deg, var(--c-line) 1px, transparent 1px);
     background-size: 48px 48px;
+  }
+  .ops-attack-line {
+    stroke-dasharray: 6 5;
+    animation: ops-dash 0.9s linear infinite;
+  }
+  .ops-node-ring {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: ops-ping 1.5s cubic-bezier(0, 0, 0.2, 1) infinite;
+    pointer-events: none;
   }
 }
 

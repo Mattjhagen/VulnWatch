@@ -96,7 +96,9 @@ ssh -L 8787:127.0.0.1:8787 <user>@<r510-ip>
 # then open http://127.0.0.1:8787/app
 ```
 
-The landing page is at `/`, the tracker at `/app`, board at `/app/board`, inbox at `/app/inbox`, insights at `/app/insights`, and settings at `/app/settings`. The web tracker now saves to the server instead of `localStorage`; it polls every five seconds for scanner updates. If the server is unreachable (for example during `bun run dev` with the Cloudflare Worker), it falls back to the browser-only demo store.
+The landing page is at `/`, the tracker at `/app`, board at `/app/board`, inbox at `/app/inbox`, insights at `/app/insights`, settings at `/app/settings`, and the training **Security Operations Center** at `/app/ops` (also in the sidebar as **Ops Center**). The web tracker now saves to the server instead of `localStorage`; it polls every five seconds for scanner updates. If the server is unreachable (for example during `bun run dev` with the Cloudflare Worker), it falls back to the browser-only demo store.
+
+The Ops Center is a training simulation only. Its hosts, IP addresses, CVEs and alerts are fictional and stay in the browser. It does not touch the Vulnwatch scanner, host data or real network traffic.
 
 Configuration overrides can go in `/etc/default/vulnwatch` (the installer adds an optional `EnvironmentFile` when that file exists), then `systemctl restart vulnwatch`:
 
@@ -159,6 +161,22 @@ The TUI shows:
 
 `q` only closes the TUI. Scans and patches keep running in the systemd service.
 
+## Security Operations Center (training simulator)
+
+Open **Ops Center** in the web tracker sidebar or go to `/app/ops`. It is a safe place to learn cybersecurity by watching a simulated security team at work and by handling its alerts. All hosts, IP addresses, CVEs and attacker activity are fictional. Addresses use documentation ranges and CVE IDs use a `SIM-` prefix.
+
+What is in the training range:
+
+- **Network map**: a simulated company network across edge, DMZ, core and data zones. Click a host to inspect its role, services, simulated CVEs, alerts and status. Red dashed lines show open threat paths. A host can be isolated or rebuilt and returned to service.
+- **Live alert queue**: alerts arrive over a 15-minute shift. You can pause, resume, change speed (1x/2x/4x), end the shift early or start a new one. Each alert has a response timer.
+- **Response console**: read the evidence, indicators, MITRE ATT&CK style tactic and technique, a hint and a playbook. Choose a response: isolate host, block source IP, patch the service, reset credentials, enable DDoS filtering, or close as a false positive. Wrong actions cost points and show a coaching hint. Correct actions resolve the alert and show a short lesson.
+- **Vulnerability board**: simulated CVEs with CVSS scores, simulated KEV flags and affected hosts. Patching them removes the weakness and can resolve a linked alert or earn remediation credit.
+- **Live telemetry**: simulated firewall, DNS, mail, endpoint, backup and SOC log lines. You can show all events or alerts only.
+- **Field guide**: a simplified kill chain that highlights the active stage of open alerts, plus a glossary of common security terms.
+- **After-action report**: at the end of a shift, see your score, rank, accuracy, missed alerts, patched CVEs and the lessons from alerts you resolved or missed.
+
+Your progress is saved in this browser's `localStorage` under `vulnwatch:ops:v1`. The simulator makes no network requests. Use **New shift** to reset the range.
+
 ## API
 
 All responses are JSON. `POST`/`PUT` bodies are JSON with `Content-Length`; bodies over 2 MB are rejected with 413.
@@ -199,7 +217,7 @@ PYTHONPATH=server python3 -m unittest discover -s tests_py -v
 bash -n scripts/install-r510.sh
 ```
 
-The Python suite covers version rules, PHP runtime detection (CLI, FPM, `mod_php`, Docker), changelog backports, OSV aggregation and CVSS scoring, reconciliation, browser-state merging, package-manager command construction and safeguards, service auto-patch plus verification, token auth, the HTTP API/static server, TUI formatting and the Security Watch Center (filters, navigation, mouse and detail dialog), host inventory and hosted-site parsing, KEV/NVD/news feed parsing and matching, watch snapshot contents, intel cache and failure handling, preflight blocks, baseline health capture, restart recovery and health-failure handling.
+The Python suite covers version rules, PHP runtime detection (CLI, FPM, `mod_php`, Docker), changelog backports, OSV aggregation and CVSS scoring, reconciliation, browser-state merging, package-manager command construction and safeguards, service auto-patch plus verification, token auth, the HTTP API/static server, TUI formatting and the Security Watch Center (filters, navigation, mouse and detail dialog), host inventory and hosted-site parsing, KEV/NVD/news feed parsing and matching, watch snapshot contents, intel cache and failure handling, preflight blocks, baseline health capture, restart recovery and health-failure handling. The Bun tests also cover the Ops Center simulation engine: alert responses and hints, ticking, spawning, missed deadlines, host rebuilds, CVE patching and the after-action report.
 
 ## Layout
 
@@ -217,6 +235,9 @@ server/vulnwatch/     Python service (stdlib only)
   client.py           HTTP client for TUI/CLI
   tui.py              curses terminal UI
   __main__.py         serve / tui / scan / patch / status commands
+src/ops/              simulated Security Operations Center training range
+  model.ts            pure simulation engine, simulated hosts/CVEs/alerts and lessons
+  OpsCenter.tsx       ops dashboard UI (network map, alert queue, console, telemetry, report)
 bin/vulnwatch         launcher
 deploy/vulnwatch.service
 scripts/install-r510.sh

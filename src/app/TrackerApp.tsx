@@ -4,6 +4,7 @@ import { Drawer } from '@/components/Drawer'
 import { ToastProvider } from '@/components/Toast'
 import { NotFound } from '@/sections/NotFound'
 import { navigate, setQuery, useLocation } from '@/lib/router'
+import { OpsCenter } from '@/ops/OpsCenter'
 import { CommandPalette } from './CommandPalette'
 import { Inbox } from './Inbox'
 import { Insights } from './Insights'
@@ -59,8 +60,9 @@ export function TrackerApp() {
   const openPalette = useCallback(() => setPalette(true), [])
   const openEdit = useCallback((n: number) => setModal({ open: true, editing: n }), [])
 
-  // Global shortcuts: ⌘K palette, c create.
+  // Global shortcuts: ⌘K palette, c create. The Ops Center has its own controls.
   useEffect(() => {
+    if (pathname === '/app/ops') return
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
@@ -75,10 +77,10 @@ export function TrackerApp() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [openCreate])
+  }, [openCreate, pathname])
 
   useEffect(() => {
-    document.title = `${pathname === '/app/inbox' ? 'Inbox' : pathname === '/app/insights' ? 'Insights' : pathname === '/app/settings' ? 'Settings' : pathname === '/app/board' ? 'Board' : 'Issues'} · Triage`
+    document.title = `${pathname === '/app/ops' ? 'Ops Center' : pathname === '/app/inbox' ? 'Inbox' : pathname === '/app/insights' ? 'Insights' : pathname === '/app/settings' ? 'Settings' : pathname === '/app/board' ? 'Board' : 'Issues'} · Triage`
   }, [pathname])
 
   const ui = useMemo<AppUI>(
@@ -99,6 +101,7 @@ export function TrackerApp() {
   else if (pathname === '/app/board') page = <IssuesView view="board" />
   else if (pathname === '/app/inbox') page = <Inbox />
   else if (pathname === '/app/insights') page = <Insights />
+  else if (pathname === '/app/ops') page = <OpsCenter />
   else if (pathname === '/app/settings') page = <Settings />
   else page = <NotFound inApp />
 
