@@ -76,7 +76,8 @@ if [ -f /etc/default/vulnwatch ]; then
 fi
 
 systemctl daemon-reload
-systemctl enable --now vulnwatch.service
+systemctl enable vulnwatch.service
+systemctl restart vulnwatch.service
 
 echo "Waiting for the service to start..."
 sleep 2
