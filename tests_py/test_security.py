@@ -406,6 +406,11 @@ class SecurityUiHelperTests(unittest.TestCase):
         }
         for width in (80, 100, 128, 160):
             for view, keys in expected_keys.items():
+                compact = tui.compact_shortcut_line(view, width)
+                self.assertLessEqual(len(compact), width)
+                self.assertTrue(compact.startswith("KEYS:"))
+                for essential in ("s scan", "? help", "q quit"):
+                    self.assertIn(essential, compact)
                 lines = tui.shortcut_lines(view, width)
                 self.assertTrue(lines)
                 self.assertLessEqual(len(lines), 3)

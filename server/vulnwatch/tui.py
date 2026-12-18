@@ -460,6 +460,20 @@ SHORTCUT_ITEMS = {
 }
 
 
+COMPACT_SHORTCUTS = {
+    "issues": "KEYS: s scan  p patch  P all  w watch  v guard  h helper  ? help  q quit",
+    "watch": "KEYS: w issues  1 all  2 KEV  3 NVD  4 news  s scan  ? help  q quit",
+    "security": "KEYS: v issues  w watch  h helper  j/k move  s scan  ? help  q quit",
+}
+
+
+def compact_shortcut_line(view: str, width: int = 80) -> str:
+    """One-line key guide for the top of the screen, kept inside the width."""
+    width = max(10, int(width))
+    line = COMPACT_SHORTCUTS.get(view) or COMPACT_SHORTCUTS["issues"]
+    return line[: max(0, width - 1)]
+
+
 def shortcut_lines(view: str, width: int = 80) -> List[str]:
     """Wrap the bottom shortcut bar so every key stays readable."""
     width = max(20, int(width))
@@ -956,7 +970,7 @@ class TuiApp:
             if (self.activity or {}).get("success") is False:
                 attr = pal.attr("critical", bold) | bold
             _safe_addstr(stdscr, 2, 0, pl, attr, w - 1)
-        _hline(stdscr, 3, "-", dim)
+        _safe_addstr(stdscr, 3, 0, compact_shortcut_line(getattr(self, "view", "issues"), w), bold | pal.attr("bar", 0), w - 1)
 
         # Issue list or Security Watch Center list
         detail_h = max(8, min(13, h // 3))
