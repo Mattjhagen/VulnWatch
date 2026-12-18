@@ -398,6 +398,24 @@ class SecurityUiHelperTests(unittest.TestCase):
         self.assertIn("Recommendation: turn it off", joined)
         self.assertEqual(tui.security_detail_lines({"updatedAt": None, "checks": []}, None), ["SERVER PROTECTION: no audit yet. Press s to scan and build the security report."])
 
+    def test_shortcut_footer_wraps_and_keeps_every_key_readable(self) -> None:
+        expected_keys = {
+            "issues": ("[s] scan", "[p] patch", "[P] patch all", "[w] watch", "[v] guard", "[h] helper", "[?] help", "[q] quit"),
+            "watch": ("[w] issues", "[1] all", "[2] KEV", "[3] NVD", "[4] news", "[v] guard", "[h] helper", "[q] quit"),
+            "security": ("[v] issues", "[w] watch", "[h] helper", "[s] scan", "[r] refresh", "[?] help", "[q] quit"),
+        }
+        for width in (80, 100, 128, 160):
+            for view, keys in expected_keys.items():
+                lines = tui.shortcut_lines(view, width)
+                self.assertTrue(lines)
+                self.assertLessEqual(len(lines), 3)
+                self.assertTrue(lines[0].startswith("SHORTCUTS:"))
+                for line in lines:
+                    self.assertLessEqual(len(line), width, (width, view, line))
+                joined = "\n".join(lines)
+                for key in keys:
+                    self.assertIn(key, joined, (width, view, key))
+
 
 if __name__ == "__main__":
     unittest.main()

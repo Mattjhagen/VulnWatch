@@ -419,6 +419,67 @@ def security_detail_lines(snapshot: Optional[Dict[str, Any]], check: Optional[Di
     return lines
 
 
+SHORTCUT_ITEMS = {
+    "issues": [
+        "[s] scan",
+        "[p] patch",
+        "[P] patch all",
+        "[i] ignore",
+        "[a] auto",
+        "[w] watch",
+        "[v] guard",
+        "[h] helper",
+        "[f] filter",
+        "[r] refresh",
+        "[?] help",
+        "[q] quit",
+    ],
+    "watch": [
+        "[w] issues",
+        "[v] guard",
+        "[h] helper",
+        "[1] all",
+        "[2] KEV",
+        "[3] NVD",
+        "[4] news",
+        "[s] scan",
+        "[r] refresh",
+        "[?] help",
+        "[q] quit",
+    ],
+    "security": [
+        "[v] issues",
+        "[w] watch",
+        "[h] helper",
+        "[j/k] move",
+        "[s] scan",
+        "[r] refresh",
+        "[?] help",
+        "[q] quit",
+    ],
+}
+
+
+def shortcut_lines(view: str, width: int = 80) -> List[str]:
+    """Wrap the bottom shortcut bar so every key stays readable."""
+    width = max(20, int(width))
+    items = SHORTCUT_ITEMS.get(view) or SHORTCUT_ITEMS["issues"]
+    prefix = "SHORTCUTS: "
+    indent = " " * len(prefix)
+    lines: List[str] = []
+    line = prefix
+    for item in items:
+        addition = item if line == prefix or line == indent else "  " + item
+        if len(line) + len(addition) > width and line not in (prefix, indent):
+            lines.append(line.rstrip())
+            line = indent + item
+        else:
+            line += addition
+    if line.strip():
+        lines.append(line.rstrip())
+    return lines
+
+
 def render_snapshot_text(
     state: Optional[Dict[str, Any]],
     activity: Optional[Dict[str, Any]],
@@ -851,6 +912,9 @@ class TuiApp:
         h, w = stdscr.getmaxyx()
         if h < MIN_ROWS or w < MIN_COLS:
             _safe_addstr(stdscr, 0, 0, f"Vulnwatch needs at least {MIN_COLS}x{MIN_ROWS} terminal cells (now {w}x{h}). Resize or press q.", curses.A_BOLD)
+            tiny_lines = shortcut_lines(getattr(self, "view", "issues"), w)
+            for idx, line in enumerate(tiny_lines[: max(0, h - 1)]):
+                _safe_addstr(stdscr, h - len(tiny_lines[: max(0, h - 1)]) + idx, 0, line, curses.A_BOLD, w - 1)
             stdscr.refresh()
             return
 
@@ -1048,12 +1112,15 @@ class TuiApp:
                 pos = f" {sel_idx + 1}/{len(items)} "
                 _safe_addstr(stdscr, detail_top - 1, max(1, w - len(pos) - 1), pos, dim)
 
-        # Detail panel
+        # Detail panel and always-visible shortcut footer
+        footer_lines = shortcut_lines(view, w)
+        footer_h = len(footer_lines)
+        detail_limit = max(0, detail_h - footer_h)
         _hline(stdscr, detail_top, "-", dim)
         if view == "watch":
             witem = self.selected_watch_item()
             detail = watch_detail_lines(witem, max(30, w - 4))
-            for idx, line in enumerate(detail[: detail_h - 1]):
+            for idx, line in enumerate(detail[:detail_limit]):
                 attr = bold if idx == 0 else 0
                 if idx == 0 and witem:
                     attr |= self.palette.attr(str(witem.get("severity") or "info"), 0)
@@ -1061,7 +1128,7 @@ class TuiApp:
         elif view == "security":
             check = self.selected_security_check()
             detail = security_detail_lines(self.security, check, max(30, w - 4))
-            for idx, line in enumerate(detail[: detail_h - 1]):
+            for idx, line in enumerate(detail[:detail_limit]):
                 attr = bold if idx == 0 else 0
                 if idx == 0 and check:
                     status = str(check.get("status") or "unknown")
@@ -1070,24 +1137,18 @@ class TuiApp:
         else:
             issue = self.selected_issue()
             detail = detail_lines(issue, w, max(1, detail_h - 1))
-            for idx, line in enumerate(detail[: detail_h - 1]):
+            for idx, line in enumerate(detail[:detail_limit]):
                 attr = bold if idx == 0 else 0
                 if idx == 0 and issue:
                     attr |= self.palette.attr(priority_name(issue), 0)
                 _safe_addstr(stdscr, detail_top + 1 + idx, 1, line, attr, w - 3)
 
-        # Footer
-        if view == "watch":
-            keys = " w issues  v guard  h helper  1 all  2 KEV  3 NVD  4 news  s scan  r refresh  ? help  q quit "
-        elif view == "security":
-            keys = " v issues  w watch  h helper  j/k move  s scan  r refresh  ? help  q quit "
-        else:
-            keys = " s scan  p patch  P all  i ignore  a auto  w watch  v guard  h helper  f filter  r refresh  ? help  q quit "
-        if self.notice and time.monotonic() < self.notice_until:
-            footer = " " + self.notice + " "
-            _safe_addstr(stdscr, h - 1, 0, footer.ljust(w - 1), reverse | bold, w - 1)
-        else:
-            _safe_addstr(stdscr, h - 1, 0, keys.ljust(w - 1), reverse, w - 1)
+        footer_top = h - footer_h
+        if self.notice and time.monotonic() < self.notice_until and footer_top - 1 >= 3:
+            notice_text = " " + _ascii(self.notice) + " "
+            _safe_addstr(stdscr, footer_top - 1, 0, notice_text.ljust(w - 1), reverse | bold, w - 1)
+        for idx, line in enumerate(footer_lines):
+            _safe_addstr(stdscr, footer_top + idx, 0, line.ljust(w - 1), reverse | bold, w - 1)
 
         if self.dialog:
             if self.dialog.get("kind") in ("detail", "watch_detail"):
