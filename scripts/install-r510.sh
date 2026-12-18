@@ -57,6 +57,9 @@ cp -R "$ROOT/server/vulnwatch" "$PREFIX/server/vulnwatch"
 find "$PREFIX/server" -type d -name '__pycache__' -prune -exec rm -rf {} + 2>/dev/null || true
 cp -R "$ROOT/dist/client" "$PREFIX/dist/client"
 install -m 755 "$ROOT/bin/vulnwatch" "$PREFIX/bin/vulnwatch"
+install -m 755 "$ROOT/bin/vulnwatch-tui" "$PREFIX/bin/vulnwatch-tui"
+install -d /usr/local/bin
+ln -sf "$PREFIX/bin/vulnwatch-tui" /usr/local/bin/vulnwatch-tui
 chmod 755 "$PREFIX/server" "$PREFIX/dist" "$PREFIX/bin"
 
 # Keep the unit readable and replace the default paths/port if overridden.
@@ -89,6 +92,7 @@ echo "  Service:      systemctl status vulnwatch"
 echo "  Logs:         journalctl -u vulnwatch -f"
 echo "  Data:         $DATA_DIR/vulnwatch.sqlite3"
 echo "  TUI on R510:  $PREFIX/bin/vulnwatch tui"
+echo "  TUI anywhere: vulnwatch-tui  (attach or create tmux session)"
 echo "  Scan now:     $PREFIX/bin/vulnwatch scan"
 echo "  Web UI:       ssh -L $PORT:127.0.0.1:$PORT ${SUDO_USER:-root}@<r510-ip>"
 echo "                then open http://127.0.0.1:$PORT/app"

@@ -1,0 +1,43 @@
+#!/bin/sh
+# Open the Vulnwatch TUI in tmux from any folder.
+# Attaches to the existing session, or creates it first.
+set -eu
+
+SESSION="${VULNWATCH_TMUX_SESSION:-vulnwatch-tui}"
+
+if [ -n "${VULNWATCH_BIN:-}" ]; then
+  VW="$VULNWATCH_BIN"
+else
+  SELF="$0"
+  if command -v readlink >/dev/null 2>&1; then
+    REAL=$(readlink -f "$SELF" 2>/dev/null || true)
+    if [ -n "$REAL" ]; then
+      SELF="$REAL"
+    fi
+  fi
+  SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$SELF")" && pwd)
+  if [ -x "$SELF_DIR/vulnwatch" ]; then
+    VW="$SELF_DIR/vulnwatch"
+  elif [ -x /opt/vulnwatch/bin/vulnwatch ]; then
+    VW="/opt/vulnwatch/bin/vulnwatch"
+  elif command -v vulnwatch >/dev/null 2>&1; then
+    VW=$(command -v vulnwatch)
+  else
+    echo "vulnwatch not found. Run the installer first: sudo ./scripts/install-r510.sh" >&2
+    exit 127
+  fi
+fi
+
+if ! command -v tmux >/dev/null 2>&1; then
+  echo "tmux is not installed; starting the TUI directly." >&2
+  exec "$VW" tui "$@"
+fi
+
+if ! tmux has-session -t "$SESSION" 2>/dev/null; then
+  tmux new-session -d -s "$SESSION" "$VW" tui "$@" 2>/dev/null || true
+fi
+
+if [ -n "${TMUX:-}" ]; then
+  exec tmux switch-client -t "$SESSION"
+fi
+exec tmux attach-session -t "$SESSION"

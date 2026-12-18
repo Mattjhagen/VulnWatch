@@ -90,6 +90,7 @@ systemctl status vulnwatch
 journalctl -u vulnwatch -f
 /opt/vulnwatch/bin/vulnwatch status
 /opt/vulnwatch/bin/vulnwatch tui
+vulnwatch-tui                # from any folder: attach to tmux, or start it
 ```
 
 Open the web tracker through an SSH tunnel from your laptop:
@@ -98,6 +99,8 @@ Open the web tracker through an SSH tunnel from your laptop:
 ssh -L 8787:127.0.0.1:8787 <user>@<r510-ip>
 # then open http://127.0.0.1:8787/app
 ```
+
+The installer also links `vulnwatch-tui` into `/usr/local/bin`. Run it from any folder on the R510 to attach to the `vulnwatch-tui` tmux session; if the session does not exist, it creates it first. Inside another tmux session it switches to it.
 
 The landing page is at `/`, the tracker at `/app`, board at `/app/board`, inbox at `/app/inbox`, insights at `/app/insights`, settings at `/app/settings`, **Server Protection** at `/app/security` (first item in the sidebar), and the training **Security Operations Center** at `/app/ops` (also in the sidebar as **Ops Center**). The web tracker now saves to the server instead of `localStorage`; it polls every five seconds for scanner updates. If the server is unreachable (for example during `bun run dev` with the Cloudflare Worker), it falls back to the browser-only demo store.
 
@@ -260,6 +263,7 @@ src/ops/              simulated Security Operations Center training range
   OpsCenter.tsx       ops dashboard UI (network map, alert queue, console, telemetry, report)
 src/app/ServerProtection.tsx  real host security dashboard (/app/security)
 bin/vulnwatch         launcher
+bin/vulnwatch-tui     attach to or create the vulnwatch-tui tmux session from any folder
 deploy/vulnwatch.service
 scripts/install-r510.sh
 src/app/store.ts      web tracker now syncs with /api/state
