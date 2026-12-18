@@ -5,6 +5,7 @@ import { ToastProvider } from '@/components/Toast'
 import { NotFound } from '@/sections/NotFound'
 import { navigate, setQuery, useLocation } from '@/lib/router'
 import { OpsCenter } from '@/ops/OpsCenter'
+import { ServerProtection } from './ServerProtection'
 import { CommandPalette } from './CommandPalette'
 import { Inbox } from './Inbox'
 import { Insights } from './Insights'
@@ -60,9 +61,9 @@ export function TrackerApp() {
   const openPalette = useCallback(() => setPalette(true), [])
   const openEdit = useCallback((n: number) => setModal({ open: true, editing: n }), [])
 
-  // Global shortcuts: ⌘K palette, c create. The Ops Center has its own controls.
+  // Global shortcuts: ⌘K palette, c create. Ops Center and Server Protection have their own controls.
   useEffect(() => {
-    if (pathname === '/app/ops') return
+    if (pathname === '/app/ops' || pathname === '/app/security') return
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
@@ -80,7 +81,7 @@ export function TrackerApp() {
   }, [openCreate, pathname])
 
   useEffect(() => {
-    document.title = `${pathname === '/app/ops' ? 'Ops Center' : pathname === '/app/inbox' ? 'Inbox' : pathname === '/app/insights' ? 'Insights' : pathname === '/app/settings' ? 'Settings' : pathname === '/app/board' ? 'Board' : 'Issues'} · Triage`
+    document.title = `${pathname === '/app/security' ? 'Server Protection' : pathname === '/app/ops' ? 'Ops Center' : pathname === '/app/inbox' ? 'Inbox' : pathname === '/app/insights' ? 'Insights' : pathname === '/app/settings' ? 'Settings' : pathname === '/app/board' ? 'Board' : 'Issues'} · Triage`
   }, [pathname])
 
   const ui = useMemo<AppUI>(
@@ -101,6 +102,7 @@ export function TrackerApp() {
   else if (pathname === '/app/board') page = <IssuesView view="board" />
   else if (pathname === '/app/inbox') page = <Inbox />
   else if (pathname === '/app/insights') page = <Insights />
+  else if (pathname === '/app/security') page = <ServerProtection />
   else if (pathname === '/app/ops') page = <OpsCenter />
   else if (pathname === '/app/settings') page = <Settings />
   else page = <NotFound inApp />

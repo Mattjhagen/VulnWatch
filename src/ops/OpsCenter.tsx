@@ -26,6 +26,7 @@ import {
 import { type ReactNode, useEffect, useMemo, useState } from 'react'
 
 import { cn } from '@/lib/cn'
+import { Link } from '@/lib/router'
 import {
   ACTION_BY_ID,
   ACTIONS,
@@ -1114,6 +1115,12 @@ export function OpsCenter() {
           <p className="min-w-0 flex-1">
             <span className="font-medium text-fg">Training simulation.</span> No real hosts, traffic or exploits are used. Watch alerts arrive, read the evidence, pick the best response and read the lesson. Click hosts on the map to inspect them. Your progress is saved in this browser.
           </p>
+          <Link
+            to="/app/security"
+            className="inline-flex min-h-8 shrink-0 items-center gap-1.5 border border-line-strong bg-surface px-2.5 font-mono text-[10px] text-fg transition-colors hover:bg-raised"
+          >
+            <ShieldCheck className="size-3.5" aria-hidden /> Real server protection <ArrowRight className="size-3" aria-hidden />
+          </Link>
         </div>
 
         <div className="mt-3 grid grid-cols-2 gap-2 lg:grid-cols-4">

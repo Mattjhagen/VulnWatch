@@ -3,6 +3,8 @@
 Keys:
   j/k or arrows  move selection        g/G      first/last
   Enter          open full issue/CVE details
+  w              switch Issues / Security Watch Center
+  v              switch Server Protection (real host security audit)
   s              scan now              p        patch selected issue
   P              patch all patchable    i        ignore selected issue
   a              cycle auto-patch mode  f        show open / all issues
@@ -370,6 +372,51 @@ def watch_detail_lines(item: Optional[Dict[str, Any]], width: int = 100) -> List
     return lines
 
 
+SECURITY_STATUS_ORDER = {"fail": 1, "warn": 2, "unknown": 3, "pass": 4}
+
+
+def security_checks(snapshot: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    if not isinstance(snapshot, dict):
+        return []
+    checks = snapshot.get("checks")
+    if not isinstance(checks, list):
+        return []
+    items = [c for c in checks if isinstance(c, dict)]
+    return sorted(items, key=lambda c: (SECURITY_STATUS_ORDER.get(str(c.get("status") or "unknown"), 9), str(c.get("title") or "")))
+
+
+def security_detail_lines(snapshot: Optional[Dict[str, Any]], check: Optional[Dict[str, Any]], width: int = 80) -> List[str]:
+    width = max(30, int(width))
+    if not isinstance(snapshot, dict) or not security_checks(snapshot):
+        if isinstance(snapshot, dict) and snapshot.get("updatedAt") is None:
+            return ["SERVER PROTECTION: no audit yet. Press s to scan and build the security report."]
+        return ["SERVER PROTECTION: no checks available."]
+    score = snapshot.get("score")
+    headline = snapshot.get("headline") or ""
+    updated = fmt_time(snapshot.get("updatedAt"))
+    summary = snapshot.get("summary") if isinstance(snapshot.get("summary"), dict) else {}
+    lines = _wrapped_lines(f"SERVER PROTECTION  Score {score}/100  {headline}  updated {updated}", width)
+    lines.extend(_wrapped_lines(f"Pass {summary.get('pass', 0)}  Warn {summary.get('warn', 0)}  Fail {summary.get('fail', 0)}  Unknown {summary.get('unknown', 0)}", width))
+    lines.append("")
+    if not check:
+        lines.append("No security check selected.")
+        return lines
+    status = str(check.get("status") or "unknown").upper()
+    lines.extend(_wrapped_lines(f"[{status}] {check.get('title', '')}", width))
+    lines.extend(_wrapped_lines(f"Severity: {str(check.get('severity') or 'info').upper()}  Category: {check.get('category', '')}", width))
+    lines.append("")
+    lines.extend(_wrapped_lines("Detail: " + str(check.get("detail") or ""), width))
+    rec = str(check.get("recommendation") or "")
+    if rec:
+        lines.append("")
+        lines.extend(_wrapped_lines("Recommendation: " + rec, width))
+    actions = snapshot.get("topActions") if isinstance(snapshot.get("topActions"), list) else []
+    if actions and check.get("status") in ("fail", "warn"):
+        lines.append("")
+        lines.append("Audit does not change the host. Apply fixes yourself after checking access.")
+    return lines
+
+
 def render_snapshot_text(
     state: Optional[Dict[str, Any]],
     activity: Optional[Dict[str, Any]],
@@ -504,6 +551,11 @@ class TuiApp:
         self.watch_selected: Optional[str] = None
         self.watch_offset = 0
         self.last_watch_fetch = 0.0
+        self.security: Optional[Dict[str, Any]] = None
+        self.security_error: Optional[str] = None
+        self.security_selected: Optional[str] = None
+        self.security_offset = 0
+        self.last_security_fetch = 0.0
 
     # -- data helpers ---------------------------------------------------
 
@@ -586,6 +638,94 @@ class TuiApp:
                 self.fix_selection()
         if getattr(self, "view", "issues") == "watch":
             self.fetch_watch(force_state)
+        if getattr(self, "view", "issues") == "security":
+            self.fetch_security(force_state)
+
+    def fetch_security(self, force: bool = False) -> None:
+        now = time.monotonic()
+        interval = 1.0 if (self.activity or {}).get("running") else 2.0
+        if not force and now - getattr(self, "last_security_fetch", 0.0) < interval:
+            return
+        self.last_security_fetch = now
+        try:
+            snapshot = self.client.security()
+            if isinstance(snapshot, dict):
+                self.security = snapshot
+                self.security_error = None
+                self.fix_security_selection()
+        except ApiError as exc:
+            self.security_error = str(exc)
+            if self.security is None:
+                self.security = {
+                    "updatedAt": None,
+                    "score": None,
+                    "headline": "Not audited yet",
+                    "summary": {"pass": 0, "warn": 0, "fail": 0, "unknown": 0},
+                    "checks": [],
+                    "topActions": [],
+                }
+
+    def security_list(self) -> List[Dict[str, Any]]:
+        return security_checks(self.security)
+
+    def selected_security_check(self) -> Optional[Dict[str, Any]]:
+        items = self.security_list()
+        selected = str(getattr(self, "security_selected", None))
+        for item in items:
+            if str(item.get("id")) == selected:
+                return item
+        return items[0] if items else None
+
+    def fix_security_selection(self) -> None:
+        items = self.security_list()
+        ids = [str(i.get("id")) for i in items]
+        if not items:
+            self.security_selected = None
+            self.security_offset = 0
+            return
+        selected = str(getattr(self, "security_selected", None))
+        if selected not in ids:
+            selected = ids[0]
+            self.security_selected = selected
+        idx = ids.index(selected)
+        view_rows = self.list_view_rows() if getattr(self, "stdscr", None) is not None else 10
+        offset = int(getattr(self, "security_offset", 0) or 0)
+        if idx < offset:
+            offset = idx
+        elif idx >= offset + view_rows:
+            offset = max(0, idx - view_rows + 1)
+        self.security_offset = max(0, min(offset, max(0, len(items) - view_rows)))
+
+    def move_security(self, delta: int) -> None:
+        items = self.security_list()
+        if not items:
+            return
+        ids = [str(i.get("id")) for i in items]
+        current = str(getattr(self, "security_selected", None))
+        if current not in ids:
+            self.security_selected = ids[0]
+            self.fix_security_selection()
+            return
+        idx = max(0, min(len(ids) - 1, ids.index(current) + delta))
+        self.security_selected = ids[idx]
+        self.fix_security_selection()
+
+    def move_security_edge(self, end: bool) -> None:
+        items = self.security_list()
+        if not items:
+            return
+        self.security_selected = str(items[-1 if end else 0].get("id"))
+        self.fix_security_selection()
+
+    def security_item_at_row(self, y: int) -> Optional[str]:
+        if y < 5:
+            return None
+        items = self.security_list()
+        idx = int(getattr(self, "security_offset", 0) or 0) + (y - 5)
+        view_rows = self.list_view_rows() if getattr(self, "stdscr", None) is not None else 10
+        if y - 5 >= view_rows or idx < 0 or idx >= len(items):
+            return None
+        return str(items[idx].get("id"))
 
     def fetch_watch(self, force: bool = False) -> None:
         now = time.monotonic()
@@ -678,13 +818,17 @@ class TuiApp:
     def toggle_view(self, view: Optional[str] = None) -> None:
         current = getattr(self, "view", "issues")
         new_view = view or ("watch" if current == "issues" else "issues")
-        if new_view not in ("issues", "watch"):
+        if new_view not in ("issues", "watch", "security"):
             return
         self.view = new_view
         if new_view == "watch":
             self.fix_watch_selection()
             self.fetch_watch(force=True)
             self.flash("Security Watch Center: 1 All  2 KEV  3 NVD  4 News  Enter details  w tracker")
+        elif new_view == "security":
+            self.fix_security_selection()
+            self.fetch_security(force=True)
+            self.flash("Server Protection (real host audit): v issues  w watch  s scan  r refresh")
         else:
             self.fix_selection()
             self.flash("Tracker issues.")
@@ -799,6 +943,59 @@ class TuiApp:
                 if len(watch_list) > view_rows:
                     pos = f" {sel_idx_w + 1}/{len(watch_list)} "
                     _safe_addstr(stdscr, detail_top - 1, max(1, w - len(pos) - 1), pos, dim)
+        elif view == "security":
+            checks = self.security_list()
+            self.fix_security_selection()
+            header = f"  {'STATUS':<7} {'SEV':<8} {'CAT':<8} TITLE"
+            _safe_addstr(stdscr, 4, 0, header, bold, w - 1)
+            snap = self.security if isinstance(self.security, dict) else {}
+            sec_summary = snap.get("summary") if isinstance(snap.get("summary"), dict) else {}
+            score_text = str(snap.get("score")) if snap.get("score") is not None else "?"
+            counter = f"SCORE {score_text}/100  {sec_summary.get('pass', 0)}P {sec_summary.get('warn', 0)}W {sec_summary.get('fail', 0)}F {sec_summary.get('unknown', 0)}U "
+            _safe_addstr(stdscr, 4, max(1, w - len(counter) - 1), counter, dim, w - 2)
+            if not checks:
+                if self.security_error:
+                    msg = "Security audit error: " + self.security_error
+                elif self.security is None:
+                    msg = "Loading Server Protection..."
+                else:
+                    msg = "No security audit yet. Press s to scan this host."
+                _safe_addstr(stdscr, list_start + 1, 2, msg, dim, w - 5)
+            else:
+                ids = [str(i.get("id")) for i in checks]
+                sel_idx_s = ids.index(str(self.security_selected)) if str(self.security_selected) in ids else 0
+                for row in range(view_rows):
+                    idx = self.security_offset + row
+                    if idx >= len(checks):
+                        break
+                    check = checks[idx]
+                    cid = str(check.get("id"))
+                    status = str(check.get("status") or "unknown").lower()
+                    sev = str(check.get("severity") or "info").lower()
+                    category = str(check.get("category") or "").upper()[:8]
+                    title = _ascii(check.get("title", ""))
+                    selected = cid == str(self.security_selected)
+                    attr = reverse if selected else 0
+                    if selected:
+                        status_attr = reverse
+                    elif status == "pass":
+                        status_attr = pal.attr("good", 0)
+                    elif status == "fail":
+                        status_attr = pal.attr("critical", bold) | bold
+                    elif status == "warn":
+                        status_attr = pal.attr("high", bold) | bold
+                    else:
+                        status_attr = dim
+                    sev_attr = reverse if selected else (pal.attr(sev, 0) | (bold if sev in ("critical", "high") else 0))
+                    y = list_start + row
+                    _safe_addstr(stdscr, y, 0, " " + ("*" if selected else " "), attr | (bold if selected else 0), 2)
+                    _safe_addstr(stdscr, y, 2, f"{status.upper():<7}", status_attr, 7)
+                    _safe_addstr(stdscr, y, 10, f"{sev.upper():<8}", sev_attr, 8)
+                    _safe_addstr(stdscr, y, 19, f"{category:<8}", attr | (dim if not selected else 0), 8)
+                    _safe_addstr(stdscr, y, 28, title, reverse if selected else 0, max(0, w - 29))
+                if len(checks) > view_rows:
+                    pos = f" {sel_idx_s + 1}/{len(checks)} "
+                    _safe_addstr(stdscr, detail_top - 1, max(1, w - len(pos) - 1), pos, dim)
         else:
             items = self.issues()
             self.fix_selection()
@@ -859,6 +1056,15 @@ class TuiApp:
                 if idx == 0 and witem:
                     attr |= self.palette.attr(str(witem.get("severity") or "info"), 0)
                 _safe_addstr(stdscr, detail_top + 1 + idx, 1, line, attr, w - 3)
+        elif view == "security":
+            check = self.selected_security_check()
+            detail = security_detail_lines(self.security, check, max(30, w - 4))
+            for idx, line in enumerate(detail[: detail_h - 1]):
+                attr = bold if idx == 0 else 0
+                if idx == 0 and check:
+                    status = str(check.get("status") or "unknown")
+                    attr |= pal.attr("good" if status == "pass" else "critical" if status == "fail" else "high", 0)
+                _safe_addstr(stdscr, detail_top + 1 + idx, 1, line, attr, w - 3)
         else:
             issue = self.selected_issue()
             detail = detail_lines(issue, w, max(1, detail_h - 1))
@@ -870,9 +1076,11 @@ class TuiApp:
 
         # Footer
         if view == "watch":
-            keys = " w issues  1 all  2 KEV  3 NVD  4 news  Enter details  s scan  r refresh  ? help  q quit "
+            keys = " w issues  v guard  1 all  2 KEV  3 NVD  4 news  Enter details  s scan  r refresh  ? help  q quit "
+        elif view == "security":
+            keys = " v issues  w watch  j/k move  s scan  r refresh  ? help  q quit "
         else:
-            keys = " Enter details  s scan  p patch  P all  i ignore  a auto  w watch  f filter  r refresh  ? help  q quit "
+            keys = " Enter details  s scan  p patch  P all  i ignore  a auto  w watch  v guard  f filter  r refresh  ? help  q quit "
         if self.notice and time.monotonic() < self.notice_until:
             footer = " " + self.notice + " "
             _safe_addstr(stdscr, h - 1, 0, footer.ljust(w - 1), reverse | bold, w - 1)
@@ -1008,18 +1216,28 @@ class TuiApp:
         if wheel_up and bstate & wheel_up:
             if view == "watch":
                 self.move_watch(-3)
+            elif view == "security":
+                self.move_security(-3)
             else:
                 self.move(-3)
             return
         if wheel_down and bstate & wheel_down:
             if view == "watch":
                 self.move_watch(3)
+            elif view == "security":
+                self.move_security(3)
             else:
                 self.move(3)
             return
         double = bstate & getattr(curses, "BUTTON1_DOUBLE_CLICKED", 0)
         single = bstate & (getattr(curses, "BUTTON1_CLICKED", 0) | getattr(curses, "BUTTON1_PRESSED", 0))
         if not (single or double):
+            return
+        if view == "security":
+            cid = self.security_item_at_row(int(y))
+            if cid is not None:
+                self.security_selected = cid
+                self.fix_security_selection()
             return
         if view == "watch":
             item_id = self.watch_item_at_row(int(y))
@@ -1187,6 +1405,7 @@ class TuiApp:
                 "j/k or arrows   move selection      g/G  first/last",
                 "Enter           open full issue/CVE details (scroll with arrows/wheel)",
                 "w               switch between Tracker issues and Security Watch Center",
+                "v               switch Server Protection (real host security audit)",
                 "1 2 3 4         in Watch Center: All / KEV / NVD / News feeds",
                 "Mouse           click a row to select; click again or double-click for details",
                 "s               scan this host now",
@@ -1204,6 +1423,9 @@ class TuiApp:
         )
 
     def move(self, delta: int) -> None:
+        if getattr(self, "view", "issues") == "security":
+            self.move_security(delta)
+            return
         if getattr(self, "view", "issues") == "watch":
             self.move_watch(delta)
             return
@@ -1219,6 +1441,9 @@ class TuiApp:
         self.fix_selection()
 
     def move_edge(self, end: bool) -> None:
+        if getattr(self, "view", "issues") == "security":
+            self.move_security_edge(end)
+            return
         if getattr(self, "view", "issues") == "watch":
             self.move_watch_edge(end)
             return
@@ -1266,8 +1491,23 @@ class TuiApp:
                     self.dialog = None
             return
         if ch == ord("w"):
-            self.toggle_view()
+            current = getattr(self, "view", "issues")
+            self.toggle_view("issues" if current == "watch" else "watch")
             return
+        if ch == ord("v"):
+            current = getattr(self, "view", "issues")
+            self.toggle_view("issues" if current == "security" else "security")
+            return
+        if getattr(self, "view", "issues") == "security":
+            if ch in (ord("p"), ord("P"), ord("i")):
+                self.flash("Press v to switch to Issues before patching or ignoring.")
+                return
+            if ch == ord("f"):
+                self.flash("Server Protection checks are read-only. Press s to scan again.")
+                return
+            if ch in (10, 13, curses.KEY_ENTER):
+                self.flash("Details and recommendation are shown in the lower panel.")
+                return
         if getattr(self, "view", "issues") == "watch":
             if ch == ord("1"):
                 self.set_watch_filter("all")
@@ -1327,6 +1567,8 @@ class TuiApp:
         elif ch == curses.KEY_RESIZE:
             if getattr(self, "view", "issues") == "watch":
                 self.fix_watch_selection()
+            elif getattr(self, "view", "issues") == "security":
+                self.fix_security_selection()
             else:
                 self.fix_selection()
 

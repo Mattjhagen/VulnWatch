@@ -16,6 +16,7 @@ from .intel import IntelCache, IntelClient
 from .patcher import Patcher
 from .reconcile import CLOSED, merge_ui_state, open_counts, reconcile
 from .scanner import Host, OSVClient, OsvCache, scan_host
+from .security import collect_security, empty_security
 from .store import Store
 from .sysinfo import capture_health_checked, collect_inventory, preflight_patch, reboot_required, verify_health
 
@@ -290,6 +291,24 @@ class Service:
         watch_snapshot = result.get("watch") or watch
         if isinstance(watch_snapshot, dict) and watch_snapshot.get("updatedAt"):
             self.store.set_setting("watch_snapshot", watch_snapshot)
+        # Run the read-only protection audit before any auto-patch step, so a
+        # failed patch still leaves a fresh security posture report.
+        try:
+            security_snapshot = collect_security(self.config, self.host, auto_mode=self.auto_mode())
+            self.store.set_setting("security_snapshot", security_snapshot)
+            sec_summary = security_snapshot.get("summary") or {}
+            if security_snapshot.get("score") is not None:
+                sec_level = "warn" if (sec_summary.get("fail") or sec_summary.get("warn")) else "info"
+                self._add_log(
+                    "Security audit: score "
+                    f"{security_snapshot.get('score')}/100 ({security_snapshot.get('headline')}); "
+                    f"{sec_summary.get('pass', 0)} pass, {sec_summary.get('warn', 0)} warn, "
+                    f"{sec_summary.get('fail', 0)} fail, {sec_summary.get('unknown', 0)} unknown.",
+                    sec_level,
+                )
+        except Exception as exc:
+            LOG.exception("Security audit failed")
+            self._add_log(f"Security audit failed (host checks skipped): {exc}", "warn")
         self.store.set_setting("last_scan_at", _now_ms())
         self.store.set_setting(
             "last_scan_summary",
@@ -594,6 +613,21 @@ class Service:
             return merge_ui_state(existing, incoming, now_ms=_now_ms())
 
         return self.store.update_state(apply)
+
+    def get_security(self) -> Dict[str, Any]:
+        snapshot = self.store.get_setting("security_snapshot", None)
+        default = empty_security(getattr(self.host, "hostname", "server"))
+        if not isinstance(snapshot, dict):
+            return default
+        out = dict(snapshot)
+        for key in ("checks", "topActions", "publicPorts"):
+            if not isinstance(out.get(key), list):
+                out[key] = []
+        if not isinstance(out.get("summary"), dict):
+            out["summary"] = {"pass": 0, "warn": 0, "fail": 0, "unknown": 0}
+        for key, value in default.items():
+            out.setdefault(key, value)
+        return out
 
     def get_watch(self) -> Dict[str, Any]:
         snapshot = self.store.get_setting("watch_snapshot", None)

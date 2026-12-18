@@ -163,3 +163,15 @@ test('isolation keeps a host isolated until the analyst returns it, and ending a
   expect(report.lessons.some((lesson) => lesson.title === 'Credential phishing')).toBe(true)
   expect(report.lessons.some((lesson) => lesson.title === 'Vulnerability management')).toBe(true)
 })
+
+test('ops center simulation stays isolated from the live server and network', async () => {
+  const { readFileSync } = await import('node:fs')
+  const files = ['src/ops/model.ts', 'src/ops/OpsCenter.tsx'].map((path) => readFileSync(path, 'utf8'))
+  for (const source of files) {
+    expect(source).not.toMatch(/fetch\s*\(/)
+    expect(source).not.toMatch(/XMLHttpRequest|WebSocket|EventSource|sendBeacon/)
+    expect(source).not.toMatch(/\/api\//)
+    expect(source).not.toMatch(/from ['"](?:\.\.\/)+server\//)
+  }
+  expect(files.join('\n')).not.toContain('/api/security')
+})

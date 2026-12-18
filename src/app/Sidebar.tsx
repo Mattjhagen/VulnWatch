@@ -1,4 +1,4 @@
-import { ChartColumn, CircleUser, Inbox, Kanban, LayoutList, Plus, Repeat, Search, Settings, ShieldAlert } from 'lucide-react'
+import { ChartColumn, CircleUser, Inbox, Kanban, LayoutList, Plus, Repeat, Search, Settings, ShieldAlert, ShieldCheck } from 'lucide-react'
 import type { ReactNode } from 'react'
 
 import { Avatar } from '@/components/Avatar'
@@ -79,6 +79,9 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
       </div>
       <div className="mx-3 border-t border-line" />
       <nav aria-label="Workspace" className="flex flex-col gap-px p-3">
+        <NavItem to="/app/security" icon={<ShieldCheck className={icon} />} active={pathname === '/app/security'} onNavigate={onNavigate}>
+          Server Protection
+        </NavItem>
         <NavItem to="/app/inbox" icon={<Inbox className={icon} />} count={unread} active={pathname === '/app/inbox'} onNavigate={onNavigate}>
           Inbox
         </NavItem>
