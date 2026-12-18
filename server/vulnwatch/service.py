@@ -13,7 +13,7 @@ from typing import Any, Deque, Dict, List, Optional, Tuple
 from .advisories import PRIORITY_SEVERITY
 from .config import Config, VALID_AUTO_MODES
 from .intel import IntelCache, IntelClient
-from .patcher import Patcher
+from .patcher import MAX_PACKAGES, Patcher
 from .reconcile import CLOSED, merge_ui_state, open_counts, reconcile
 from .scanner import Host, OSVClient, OsvCache, scan_host
 from .security import collect_security, empty_security
@@ -33,6 +33,31 @@ class ServiceError(RuntimeError):
 
 def _now_ms() -> int:
     return int(time.time() * 1000)
+
+
+def split_patch_batches(targets: List[Dict[str, Any]], max_packages: int = MAX_PACKAGES) -> List[List[Dict[str, Any]]]:
+    """Group patch targets so each batch has at most max_packages unique packages."""
+    batches: List[List[Dict[str, Any]]] = []
+    current: List[Dict[str, Any]] = []
+    current_pkgs: set = set()
+    for issue in targets:
+        plan = issue.get("patch") or {}
+        packages = [str(p) for p in plan.get("packages", []) if isinstance(p, str)]
+        fresh = [p for p in packages if p not in current_pkgs]
+        if current and len(current_pkgs) + len(fresh) > max_packages:
+            batches.append(current)
+            current = []
+            current_pkgs = set()
+            fresh = [p for p in packages if p not in current_pkgs]
+        if len(fresh) > max_packages:
+            raise ServiceError(
+                f"Issue #{issue.get('number')} needs {len(fresh)} packages, more than one patch batch allows ({max_packages})."
+            )
+        current.append(issue)
+        current_pkgs.update(fresh)
+    if current:
+        batches.append(current)
+    return batches
 
 
 class Service:
@@ -439,6 +464,105 @@ class Service:
         self.store.save_state(state)
 
     def _patch_step(
+        self,
+        numbers: List[int],
+        dry_run: bool,
+        trigger: str,
+        start_pct: float,
+        end_pct: float,
+        verify: bool,
+    ) -> Dict[str, Any]:
+        """Patch targets in safe batches, then verify once at the end."""
+        state = self.store.get_state()
+        by_number = {int(i["number"]): i for i in state.get("issues", []) if isinstance(i, dict)}
+        targets = [by_number[n] for n in numbers if n in by_number and by_number[n].get("status") not in CLOSED]
+        if not targets:
+            return {"ok": True, "message": "No open patchable issues remain.", "packages": [], "dryRun": dry_run}
+        managers = {(t.get("patch") or {}).get("manager") for t in targets}
+        if len(managers) != 1:
+            return {"ok": False, "message": "Selected issues do not share one package manager patch plan.", "packages": [], "dryRun": dry_run}
+        try:
+            batches = split_patch_batches(targets, MAX_PACKAGES)
+        except ServiceError as exc:
+            message = str(exc)
+            self._add_log(message, "error")
+            return {"ok": False, "message": message, "packages": [], "dryRun": dry_run}
+        if len(batches) <= 1:
+            return self._patch_batch_step(numbers, dry_run, trigger, start_pct, end_pct, verify)
+
+        batch_count = len(batches)
+        manager = next(iter(managers))
+        patch_end = end_pct - (15.0 if verify else 0.0)
+        span = (patch_end - start_pct) / max(1, batch_count)
+        all_packages: List[str] = []
+        all_skipped: List[str] = []
+        dry_messages: List[str] = []
+        for idx, batch in enumerate(batches):
+            batch_numbers = [int(t["number"]) for t in batch]
+            batch_packages = {str(p) for t in batch for p in (t.get("patch") or {}).get("packages", []) if isinstance(p, str)}
+            self._add_log(f"Patch batch {idx + 1}/{batch_count}: {len(batch)} issue(s), {len(batch_packages)} package(s).")
+            b_start = start_pct + span * idx
+            b_end = start_pct + span * (idx + 1)
+            outcome = self._patch_batch_step(batch_numbers, dry_run, trigger, b_start, b_end, False)
+            if not outcome.get("ok"):
+                if not dry_run:
+                    outcome = dict(outcome)
+                    outcome["message"] = f"Batch {idx + 1}/{batch_count} failed: {outcome.get('message', '')}"
+                return outcome
+            all_packages.extend(str(p) for p in (outcome.get("packages") or []))
+            all_skipped.extend(str(p) for p in (outcome.get("skippedPackages") or []))
+            if dry_run and outcome.get("message"):
+                dry_messages.append(str(outcome.get("message")))
+        merged_packages = sorted(set(all_packages))
+        if dry_run:
+            detail = " | ".join(dry_messages) if dry_messages else f"{batch_count} dry-run batches"
+            return {
+                "ok": True,
+                "dryRun": True,
+                "manager": manager,
+                "packages": merged_packages,
+                "batches": batch_count,
+                "message": f"Dry run: {batch_count} batches. {detail}",
+            }
+        pkg_text = ", ".join(merged_packages[:8]) + (" ..." if len(merged_packages) > 8 else "")
+        outcome = {
+            "ok": True,
+            "dryRun": False,
+            "manager": manager,
+            "packages": merged_packages,
+            "batches": batch_count,
+            "message": f"Upgraded {len(merged_packages)} package(s) with {manager} in {batch_count} batches: {pkg_text}",
+        }
+        skipped_unique: List[str] = []
+        for pkg in all_skipped:
+            if pkg not in skipped_unique:
+                skipped_unique.append(pkg)
+        if skipped_unique:
+            outcome["skippedPackages"] = skipped_unique
+            skip_text = ", ".join(skipped_unique[:10]) + (" ..." if len(skipped_unique) > 10 else "")
+            outcome["message"] += f" Skipped package(s) with no apt install candidate: {skip_text}. Check them by hand."
+        self._add_log("Patch result: " + outcome["message"])
+        if verify and outcome.get("ok"):
+            self._activity_update(kind="scan", percent=patch_end, message="Verifying patch with a new scan")
+            self._scan_step("verify", patch_end, end_pct)
+            fresh = self.store.get_state()
+            still_open = [
+                int(i["number"])
+                for i in fresh.get("issues", [])
+                if isinstance(i, dict) and int(i.get("number", 0)) in set(numbers) and i.get("status") not in CLOSED
+            ]
+            if still_open:
+                note = (
+                    f"Rescan still detects {len(still_open)} patched issue(s) (#{', #'.join(str(n) for n in still_open[:8])}). "
+                    "The package may already be at the newest version in this repository, a reboot/service restart may be needed, or a manual upgrade is required."
+                )
+                outcome["message"] = outcome.get("message", "") + " " + note
+                outcome["stillOpen"] = still_open
+                self._add_log(note, "warn")
+                self._append_audit_comment(still_open, "[Vulnwatch] " + note)
+        return outcome
+
+    def _patch_batch_step(
         self,
         numbers: List[int],
         dry_run: bool,

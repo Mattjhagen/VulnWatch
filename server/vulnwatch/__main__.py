@@ -17,6 +17,7 @@ from . import __version__
 from .api import create_server
 from .client import ApiError, Client
 from .config import Config, VALID_AUTO_MODES
+from .helper import build_brief_from_client, freebuff_binary, helper_prompt, launch_freebuff, project_dir, write_brief
 from .service import Service
 from .tui import progress_line, render_snapshot_text, run_tui
 
@@ -250,6 +251,42 @@ def _cmd_patch(args: argparse.Namespace) -> int:
     return _wait_for_operation(client, timeout=args.timeout, watch_existing=True)
 
 
+def _cmd_helper(args: argparse.Namespace) -> int:
+    client = _base_from_args(args)
+    try:
+        brief = build_brief_from_client(client)
+    except ApiError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    path = write_brief(brief, args.output)
+    print(f"Saved Vulnwatch helper brief: {path}")
+    binary = freebuff_binary()
+    if not binary:
+        print("Freebuff CLI is not installed. Install it with: npm install -g freebuff", file=sys.stderr)
+        return 1
+    prompt = helper_prompt(path)
+    if args.print_only or not sys.stdout.isatty():
+        print("Open Freebuff CLI in the project folder and paste this prompt:")
+        print(f"  freebuff --cwd {project_dir()}")
+        print(f"  {prompt}")
+        return 0
+    if os.environ.get("TMUX"):
+        ok, message = launch_freebuff(path)
+        print(message)
+        if ok:
+            print("Prompt:", prompt)
+            return 0
+        return 1
+    print("Opening Freebuff CLI. When it starts, paste this prompt:")
+    print(f"  {prompt}")
+    sys.stdout.flush()
+    try:
+        os.execvp(binary, [binary, "--cwd", project_dir()])
+    except OSError as exc:
+        print(f"Could not start Freebuff CLI: {exc}", file=sys.stderr)
+        return 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="vulnwatch", description="Self-hosted vulnerability tracker and patcher with a terminal UI.")
     parser.add_argument("--version", action="version", version=f"Vulnwatch {__version__}")
@@ -303,6 +340,13 @@ def build_parser() -> argparse.ArgumentParser:
     patch.add_argument("--url", default=None, help="service URL")
     patch.add_argument("--token", default=None, help="API bearer token")
     patch.set_defaults(func=_cmd_patch)
+
+    helper = sub.add_parser("helper", help="prepare a diagnostic brief and open Freebuff CLI to help fix Vulnwatch")
+    helper.add_argument("--print-only", action="store_true", help="save the brief and print the prompt without opening Freebuff CLI")
+    helper.add_argument("--output", default=None, help="path for the helper brief (default /tmp/vulnwatch-helper-brief.md)")
+    helper.add_argument("--url", default=None, help="service URL")
+    helper.add_argument("--token", default=None, help="API bearer token")
+    helper.set_defaults(func=_cmd_helper)
     return parser
 
 

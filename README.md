@@ -28,6 +28,7 @@ CVE/news matching is keyword-based and **does not check whether the installed ve
   - dnf: `dnf -y makecache`, then `dnf -y upgrade <packages>`
   - apk: `apk update`, then `apk upgrade <packages>`
 - Package names are validated and passed as separate arguments, never through a shell. A patch plan cannot install new packages, add repositories or remove packages.
+- Large patches are split into safe batches of at most 300 unique packages per apt/dnf/apk run. Each batch runs its own preflight and health check, then one rescan verifies all targets. This keeps auto-patch mode `all` from failing when many issues add up to hundreds of packages.
 - **Safety checks before a patch** (`VULNWATCH_HEALTH_CHECK=1`):
   - It checks free disk space on `/` (needs at least 300 MB), runs `dpkg --audit` when available, and runs an `apt-get -s` simulation. If the simulation fails or would **remove** installed packages, Vulnwatch stops before changing anything. Packages that apt has no install candidate for (for example leftover old kernel module packages) are skipped, and the rest are simulated again. Removed packages with leftover config files are not scanned as installed software.
   - It records a baseline of services, containers and hosted sites before upgrading. Sites come from nginx, Apache and Caddy configs (or common localhost ports when no site config is found). Only things that were healthy before the patch are watched.
@@ -139,6 +140,12 @@ j/k or arrows move    g/G first/last    Enter open full issue/watch details
 
 CVE and issue details come from the live scans, not from a bundled CVE file: OSV package advisories, CISA KEV, NVD, security news and the PHP advisory list. Each scan refreshes them (raw intel feeds are cached for 30 minutes; OSV details for 7 days). The TUI shows the details stored by the last scan.
 
+### AI Helper (Freebuff CLI)
+
+Press `h` in the TUI, or run `vulnwatch helper`, to prepare a diagnostic brief with the latest failure, settings, open issue counts, Server Protection gaps, recent runs and logs. The helper opens the Freebuff CLI in a new tmux window (when inside tmux) in the project folder and preloads a prompt that points to the brief. Freebuff reads the brief and helps find or fix the problem in the source checkout. Run Freebuff as the same user that ran `freebuff login` (for example `matt` on the R510). The helper never runs privileged commands; install a fix later with `cd ~/r510-cve-tracker && sudo ./scripts/install-r510.sh`.
+
+`vulnwatch helper --print-only` saves the brief and prints the Freebuff command and prompt without opening the CLI. `vulnwatch helper --output /path/brief.md` chooses the brief path. The default brief path is `/tmp/vulnwatch-helper-brief.md`.
+
 Press `Enter` on an issue, or click the selected issue with the mouse (double-click also works), to open the full detail view. It shows the title, CVE, source, fixed version, patch plan, full description and audit comments. Scroll with Up/Down, PageUp/PageDown, Home/End, or the mouse wheel. Press `Enter`, `Esc` or `q` to close it. For mouse clicks inside tmux, add `set -g mouse on` to `~/.tmux.conf`, then reload tmux (`tmux source-file ~/.tmux.conf`).
 
 ### Server Protection (TUI)
@@ -228,7 +235,7 @@ PYTHONPATH=server python3 -m unittest discover -s tests_py -v
 bash -n scripts/install-r510.sh
 ```
 
-The Python suite covers version rules, PHP runtime detection (CLI, FPM, `mod_php`, Docker), changelog backports, OSV aggregation and CVSS scoring, reconciliation, browser-state merging, package-manager command construction and safeguards, service auto-patch plus verification, token auth, the HTTP API/static server, TUI formatting and the Security Watch Center (filters, navigation, mouse and detail dialog), Server Protection parsers, weighted scoring, fail/warn/unknown cases, public port and API exposure checks, collector with host facts and TUI security helpers, host inventory and hosted-site parsing, KEV/NVD/news feed parsing and matching, watch snapshot contents, intel cache and failure handling, preflight blocks, baseline health capture, restart recovery and health-failure handling. The Bun tests also cover the Ops Center simulation engine: alert responses and hints, ticking, spawning, missed deadlines, host rebuilds, CVE patching, the after-action report, and a check that the Ops Center files make no network calls and stay separate from the server API.
+The Python suite covers version rules, PHP runtime detection (CLI, FPM, `mod_php`, Docker), changelog backports, OSV aggregation and CVSS scoring, reconciliation, browser-state merging, package-manager command construction and safeguards, service auto-patch plus verification, batch splitting for large patch plans, token auth, the HTTP API/static server, TUI formatting and the Security Watch Center (filters, navigation, mouse and detail dialog), Server Protection parsers, weighted scoring, fail/warn/unknown cases, public port and API exposure checks, collector with host facts and TUI security helpers, the Freebuff AI helper brief and tmux launcher, host inventory and hosted-site parsing, KEV/NVD/news feed parsing and matching, watch snapshot contents, intel cache and failure handling, preflight blocks, baseline health capture, restart recovery and health-failure handling. The Bun tests also cover the Ops Center simulation engine: alert responses and hints, ticking, spawning, missed deadlines, host rebuilds, CVE patching, the after-action report, and a check that the Ops Center files make no network calls and stay separate from the server API.
 
 ## Layout
 
@@ -238,6 +245,7 @@ server/vulnwatch/     Python service (stdlib only)
   scanner.py          PHP, Docker and OSV package scanning
   intel.py            CISA KEV, NVD and security-news watch plus cache
   security.py         read-only Server Protection audit, scoring and recommendations
+  helper.py           diagnostic brief builder and Freebuff CLI launcher
   sysinfo.py          host inventory, site discovery, health checks, preflight
   reconcile.py        issue lifecycle and browser-state merge
   store.py            SQLite persistence

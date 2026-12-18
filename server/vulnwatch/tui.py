@@ -5,6 +5,7 @@ Keys:
   Enter          open full issue/CVE details
   w              switch Issues / Security Watch Center
   v              switch Server Protection (real host security audit)
+  h              open AI Helper (Freebuff CLI in a new tmux window)
   s              scan now              p        patch selected issue
   P              patch all patchable    i        ignore selected issue
   a              cycle auto-patch mode  f        show open / all issues
@@ -25,6 +26,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from .client import ApiError, Client
+from .helper import build_brief_from_client, helper_prompt, launch_freebuff, project_dir, write_brief
 
 MIN_ROWS = 22
 MIN_COLS = 80
@@ -1076,11 +1078,11 @@ class TuiApp:
 
         # Footer
         if view == "watch":
-            keys = " w issues  v guard  1 all  2 KEV  3 NVD  4 news  Enter details  s scan  r refresh  ? help  q quit "
+            keys = " w issues  v guard  h helper  1 all  2 KEV  3 NVD  4 news  s scan  r refresh  ? help  q quit "
         elif view == "security":
-            keys = " v issues  w watch  j/k move  s scan  r refresh  ? help  q quit "
+            keys = " v issues  w watch  h helper  j/k move  s scan  r refresh  ? help  q quit "
         else:
-            keys = " Enter details  s scan  p patch  P all  i ignore  a auto  w watch  v guard  f filter  r refresh  ? help  q quit "
+            keys = " s scan  p patch  P all  i ignore  a auto  w watch  v guard  h helper  f filter  r refresh  ? help  q quit "
         if self.notice and time.monotonic() < self.notice_until:
             footer = " " + self.notice + " "
             _safe_addstr(stdscr, h - 1, 0, footer.ljust(w - 1), reverse | bold, w - 1)
@@ -1282,6 +1284,34 @@ class TuiApp:
 
         self.do_action(action)
 
+    def open_helper(self) -> None:
+        try:
+            brief = build_brief_from_client(self.client)
+            path = write_brief(brief)
+            ok, message = launch_freebuff(path)
+            if ok and message.startswith("Brief saved"):
+                self.open_info(
+                    "AI Helper ready",
+                    [
+                        "Brief saved to:",
+                        path,
+                        "",
+                        "Run Freebuff CLI in the project folder:",
+                        f"  freebuff --cwd {project_dir()}",
+                        "",
+                        "Then paste this prompt:",
+                        helper_prompt(path),
+                        "",
+                        "[Enter] close",
+                    ],
+                )
+            elif ok:
+                self.flash("AI Helper: " + message[:100], seconds=7.0)
+            else:
+                self.flash(("AI Helper failed: " + message)[:120], seconds=7.0)
+        except Exception as exc:
+            self.flash(("AI Helper failed: " + str(exc))[:120], seconds=7.0)
+
     def request_patch_selected(self) -> None:
         issue = self.selected_issue()
         if not issue:
@@ -1406,6 +1436,7 @@ class TuiApp:
                 "Enter           open full issue/CVE details (scroll with arrows/wheel)",
                 "w               switch between Tracker issues and Security Watch Center",
                 "v               switch Server Protection (real host security audit)",
+                "h               open AI Helper (Freebuff CLI with a diagnostic brief)",
                 "1 2 3 4         in Watch Center: All / KEV / NVD / News feeds",
                 "Mouse           click a row to select; click again or double-click for details",
                 "s               scan this host now",
@@ -1497,6 +1528,9 @@ class TuiApp:
         if ch == ord("v"):
             current = getattr(self, "view", "issues")
             self.toggle_view("issues" if current == "security" else "security")
+            return
+        if ch == ord("h"):
+            self.open_helper()
             return
         if getattr(self, "view", "issues") == "security":
             if ch in (ord("p"), ord("P"), ord("i")):
