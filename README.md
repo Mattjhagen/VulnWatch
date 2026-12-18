@@ -125,8 +125,12 @@ If you set `VULNWATCH_TOKEN`, the TUI and CLI need `VULNWATCH_TOKEN` in their en
 
 ```text
  s scan   p patch   P patch all   i ignore   a auto   f filter   r refresh   ? help   q quit
- j/k or arrows move    g/G first/last
+ j/k or arrows move    g/G first/last    Enter open full issue/CVE details
 ```
+
+CVE and issue details come from the live scans, not from a bundled CVE file: OSV package advisories, CISA KEV, NVD, security news and the PHP advisory list. Each scan refreshes them (raw intel feeds are cached for 30 minutes; OSV details for 7 days). The TUI shows the details stored by the last scan.
+
+Press `Enter` on an issue, or click the selected issue with the mouse (double-click also works), to open the full detail view. It shows the title, CVE, source, fixed version, patch plan, full description and audit comments. Scroll with Up/Down, PageUp/PageDown, Home/End, or the mouse wheel. Press `Enter`, `Esc` or `q` to close it. For mouse clicks inside tmux, add `set -g mouse on` to `~/.tmux.conf`, then reload tmux (`tmux source-file ~/.tmux.conf`).
 
 The TUI shows:
 

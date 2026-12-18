@@ -1,12 +1,14 @@
 """Curses terminal UI for Vulnwatch.
 
 Keys:
-  j/k or arrows  move selection        g/G  first/last
-  s              scan now              p    patch selected issue
-  P              patch all patchable    i    ignore selected issue
-  a              cycle auto-patch mode  f    show open / all issues
-  r              refresh now            ?    help
+  j/k or arrows  move selection        g/G      first/last
+  Enter          open full issue/CVE details
+  s              scan now              p        patch selected issue
+  P              patch all patchable    i        ignore selected issue
+  a              cycle auto-patch mode  f        show open / all issues
+  r              refresh now            ?        help
   q              quit (the server keeps running)
+  Mouse           click selects; click again or double-click opens details
 """
 
 from __future__ import annotations
@@ -179,6 +181,73 @@ def detail_lines(issue: Optional[Dict[str, Any]], width: int, max_lines: int = 8
     return lines[:max_lines]
 
 
+def _wrapped_lines(text: Any, width: int) -> List[str]:
+    out: List[str] = []
+    for raw in str(text or "").splitlines():
+        if not raw.strip():
+            out.append("")
+        else:
+            out.extend(textwrap.wrap(_ascii(raw), width) or [""])
+    return out
+
+
+def full_detail_lines(issue: Optional[Dict[str, Any]], width: int = 100) -> List[str]:
+    """Build the complete scrollable detail view for one issue (CVE, patch, description, comments)."""
+    if not issue:
+        return ["No issue selected."]
+    width = max(30, int(width))
+    lines: List[str] = []
+    meta = f"#{issue.get('number')}  [{priority_name(issue).upper()}]  {issue.get('status', 'todo')}  {target_name(issue)}"
+    if issue.get("cve"):
+        meta += f"  {issue.get('cve')}"
+    lines.extend(_wrapped_lines(meta, width))
+    lines.append("")
+    lines.extend(_wrapped_lines(issue.get("title", ""), width))
+    lines.append("")
+    facts = [
+        ("CVE", issue.get("cve")),
+        ("Severity", priority_name(issue).upper()),
+        ("Status", issue.get("status", "todo")),
+        ("Source", issue.get("source")),
+        ("Target", target_name(issue)),
+        ("Fixed version", issue.get("fixedVersion")),
+        ("Intel feed", issue.get("intelFeed")),
+        ("Advisory link", issue.get("intelLink")),
+    ]
+    for key, value in facts:
+        if value not in (None, ""):
+            lines.extend(_wrapped_lines(f"{key}: {value}", width))
+    lines.extend(_wrapped_lines("Patch: " + patch_summary(issue), width))
+    if issue.get("matchedKeywords"):
+        lines.extend(_wrapped_lines("Matched keywords: " + ", ".join(str(k) for k in issue["matchedKeywords"]), width))
+    if issue.get("matchedPackages"):
+        lines.extend(_wrapped_lines("Matched packages: " + ", ".join(str(p) for p in issue["matchedPackages"]), width))
+    affected = issue.get("affected")
+    if isinstance(affected, list) and affected:
+        names = [str(a.get("name")) for a in affected if isinstance(a, dict) and a.get("name")]
+        if names:
+            lines.extend(_wrapped_lines("Affected: " + ", ".join(names), width))
+
+    lines.extend(["", "DESCRIPTION", "-" * min(width, 60)])
+    lines.extend(_wrapped_lines(issue.get("description") or "No description.", width))
+
+    comments = issue.get("comments") or []
+    if comments:
+        lines.extend(["", f"COMMENTS ({len(comments)})", "-" * min(width, 60)])
+        for comment in comments:
+            if not isinstance(comment, dict):
+                continue
+            when = fmt_time(comment.get("createdAt")) if comment.get("createdAt") else "unknown time"
+            who = comment.get("authorId") or "system"
+            lines.extend(_wrapped_lines(f"[{when}] {who}: {comment.get('body', '')}", width))
+            lines.append("")
+
+    if issue.get("cve"):
+        lines.append("")
+        lines.extend(_wrapped_lines(f"CVE record: https://www.cve.org/CVERecord?id={issue.get('cve')}", width))
+    return lines
+
+
 def render_snapshot_text(
     state: Optional[Dict[str, Any]],
     activity: Optional[Dict[str, Any]],
@@ -305,6 +374,7 @@ class TuiApp:
         self.last_server_ok = 0.0
         self.running = True
         self.hostname = "server"
+        self.mouse_enabled = False
 
     # -- data helpers ---------------------------------------------------
 
@@ -502,7 +572,7 @@ class TuiApp:
             _safe_addstr(stdscr, detail_top + 1 + idx, 1, line, attr, w - 3)
 
         # Footer
-        keys = " s scan  p patch  P patch all  i ignore  a auto  f filter  r refresh  ? help  q quit "
+        keys = " Enter details  s scan  p patch  P all  i ignore  a auto  f filter  r refresh  ? help  q quit "
         if self.notice and time.monotonic() < self.notice_until:
             footer = " " + self.notice + " "
             _safe_addstr(stdscr, h - 1, 0, footer.ljust(w - 1), reverse | bold, w - 1)
@@ -510,8 +580,42 @@ class TuiApp:
             _safe_addstr(stdscr, h - 1, 0, keys.ljust(w - 1), reverse, w - 1)
 
         if self.dialog:
-            self.draw_dialog(self.dialog)
+            if self.dialog.get("kind") == "detail":
+                self.draw_detail_dialog(self.dialog)
+            else:
+                self.draw_dialog(self.dialog)
         stdscr.refresh()
+
+    def draw_detail_dialog(self, dialog: Dict[str, Any]) -> None:
+        stdscr = self.stdscr
+        h, w = stdscr.getmaxyx()
+        pal = self.palette
+        border_attr = curses.A_BOLD | pal.attr("bar", 0)
+        lines = self.detail_dialog_lines(dialog)
+        inner_h = max(1, h - 5)
+        max_scroll = max(0, len(lines) - inner_h)
+        scroll = max(0, min(int(dialog.get("scroll") or 0), max_scroll))
+        dialog["scroll"] = scroll
+        box_w = max(20, w - 2)
+        inner_w = max(1, box_w - 4)
+        top = "+" + "-" * (box_w - 2) + "+"
+        _safe_addstr(stdscr, 0, 0, top, border_attr, box_w)
+        issue = self.issue_by_number(int(dialog.get("number") or 0))
+        if issue:
+            head = f" CVE DETAILS  #{issue.get('number')}  [{priority_name(issue).upper()}]  {issue.get('status', 'todo')} "
+        else:
+            head = " CVE DETAILS "
+        _safe_addstr(stdscr, 1, 0, "| " + head.center(inner_w)[:inner_w] + " |", curses.A_BOLD, box_w)
+        _safe_addstr(stdscr, 2, 0, top, border_attr, box_w)
+        for row in range(inner_h):
+            idx = scroll + row
+            text = lines[idx] if idx < len(lines) else ""
+            _safe_addstr(stdscr, 3 + row, 0, "| " + text.ljust(inner_w)[:inner_w] + " |", 0, box_w)
+        _safe_addstr(stdscr, h - 2, 0, top, border_attr, box_w)
+        first = scroll + 1 if lines else 0
+        last = min(len(lines), scroll + inner_h)
+        footer = f" Up/Down PgUp/PgDn Home/End or wheel: scroll  |  Enter/Esc/q: close  |  line {first}-{last} of {len(lines)} "
+        _safe_addstr(stdscr, h - 1, 0, footer.ljust(w - 1), curses.A_REVERSE | curses.A_BOLD, w - 1)
 
     def draw_dialog(self, dialog: Dict[str, Any]) -> None:
         stdscr = self.stdscr
@@ -537,6 +641,81 @@ class TuiApp:
             _safe_addstr(stdscr, y0 + 3 + idx, x0, "| " + line.ljust(inner)[:inner] + " |", 0, box_w)
         bottom = "+" + "-" * (box_w - 2) + "+"
         _safe_addstr(stdscr, y0 + 3 + len(wrapped), x0, bottom, border_attr, box_w)
+
+    # -- full issue/CVE details --------------------------------------
+
+    def issue_by_number(self, number: int) -> Optional[Dict[str, Any]]:
+        for issue in (self.state or {}).get("issues", []):
+            if isinstance(issue, dict) and int(issue.get("number", 0)) == number:
+                return issue
+        return None
+
+    def detail_dialog_lines(self, dialog: Dict[str, Any]) -> List[str]:
+        _, w = self.stdscr.getmaxyx()
+        issue = self.issue_by_number(int(dialog.get("number") or 0))
+        return full_detail_lines(issue, max(30, w - 6))
+
+    def detail_view_rows(self) -> int:
+        h, _ = self.stdscr.getmaxyx()
+        return max(1, h - 5)
+
+    def scroll_detail(self, delta: int) -> None:
+        if not self.dialog or self.dialog.get("kind") != "detail":
+            return
+        total = len(self.detail_dialog_lines(self.dialog))
+        max_scroll = max(0, total - self.detail_view_rows())
+        self.dialog["scroll"] = max(0, min(max_scroll, int(self.dialog.get("scroll") or 0) + delta))
+
+    def open_detail(self, number: Optional[int] = None) -> None:
+        if number is None:
+            issue = self.selected_issue()
+            if not issue:
+                self.flash("No issue selected.")
+                return
+            number = int(issue.get("number", 0))
+        self.dialog = {"kind": "detail", "number": int(number), "scroll": 0}
+
+    def issue_at_row(self, y: int) -> Optional[int]:
+        if y < 5:
+            return None
+        items = self.issues()
+        idx = self.offset + (y - 5)
+        if y - 5 >= self.list_view_rows() or idx < 0 or idx >= len(items):
+            return None
+        return int(items[idx].get("number", 0))
+
+    def handle_mouse(self, event: Any) -> None:
+        try:
+            _, _x, y, _z, bstate = event
+        except Exception:
+            return
+        wheel_up = getattr(curses, "BUTTON4_PRESSED", 0)
+        wheel_down = getattr(curses, "BUTTON5_PRESSED", 0)
+        if self.dialog:
+            if self.dialog.get("kind") == "detail":
+                if wheel_up and bstate & wheel_up:
+                    self.scroll_detail(-3)
+                elif wheel_down and bstate & wheel_down:
+                    self.scroll_detail(3)
+            return
+        if wheel_up and bstate & wheel_up:
+            self.move(-3)
+            return
+        if wheel_down and bstate & wheel_down:
+            self.move(3)
+            return
+        double = bstate & getattr(curses, "BUTTON1_DOUBLE_CLICKED", 0)
+        single = bstate & (getattr(curses, "BUTTON1_CLICKED", 0) | getattr(curses, "BUTTON1_PRESSED", 0))
+        if not (single or double):
+            return
+        number = self.issue_at_row(int(y))
+        if number is None:
+            return
+        was_selected = self.selected == number
+        self.selected = number
+        self.fix_selection()
+        if double or (single and was_selected):
+            self.open_detail(number)
 
     # -- actions --------------------------------------------------------
 
@@ -683,6 +862,8 @@ class TuiApp:
             "Vulnwatch help",
             [
                 "j/k or arrows   move selection      g/G  first/last",
+                "Enter           open full issue/CVE details (scroll with arrows/wheel)",
+                "Mouse           click a row to select; click again or double-click for details",
                 "s               scan this host now",
                 "p               patch selected issue (asks to confirm)",
                 "P               patch every patchable open issue",
@@ -721,6 +902,26 @@ class TuiApp:
     def handle_key(self, ch: Any) -> None:
         if self.dialog:
             dialog = self.dialog
+            if dialog.get("kind") == "detail":
+                page = self.detail_view_rows()
+                total = len(self.detail_dialog_lines(dialog))
+                max_scroll = max(0, total - page)
+                scroll = int(dialog.get("scroll") or 0)
+                if ch in (ord("q"), ord("Q"), 27, 10, 13, curses.KEY_ENTER):
+                    self.dialog = None
+                elif ch in (ord("k"), curses.KEY_UP):
+                    dialog["scroll"] = max(0, scroll - 1)
+                elif ch in (ord("j"), curses.KEY_DOWN):
+                    dialog["scroll"] = min(max_scroll, scroll + 1)
+                elif ch == curses.KEY_PPAGE:
+                    dialog["scroll"] = max(0, scroll - page)
+                elif ch == curses.KEY_NPAGE:
+                    dialog["scroll"] = min(max_scroll, scroll + page)
+                elif ch in (ord("g"), curses.KEY_HOME):
+                    dialog["scroll"] = 0
+                elif ch in (ord("G"), curses.KEY_END):
+                    dialog["scroll"] = max_scroll
+                return
             if dialog["kind"] == "confirm":
                 if ch in (ord("y"), ord("Y")):
                     action = dialog.get("action")
@@ -743,6 +944,13 @@ class TuiApp:
             self.move_edge(False)
         elif ch == ord("G"):
             self.move_edge(True)
+        elif ch in (10, 13, curses.KEY_ENTER):
+            self.open_detail()
+        elif ch == getattr(curses, "KEY_MOUSE", -999):
+            try:
+                self.handle_mouse(curses.getmouse())
+            except Exception:
+                pass
         elif ch == ord("s"):
             self.start_scan()
         elif ch == ord("p"):
@@ -766,6 +974,14 @@ class TuiApp:
     def run(self) -> None:
         self.stdscr.timeout(200)
         self.stdscr.keypad(True)
+        try:
+            if hasattr(curses, "mousemask"):
+                mask = curses.mousemask(getattr(curses, "ALL_MOUSE_EVENTS", 0))
+                self.mouse_enabled = bool(mask)
+                if hasattr(curses, "mouseinterval"):
+                    curses.mouseinterval(250)
+        except (curses.error, AttributeError):
+            self.mouse_enabled = False
         try:
             curses.curs_set(0)
         except curses.error:

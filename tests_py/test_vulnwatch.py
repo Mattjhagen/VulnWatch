@@ -1116,6 +1116,74 @@ class TuiTests(unittest.TestCase):
         self.assertTrue(any("MANUAL:" in line for line in manual_detail))
         self.assertEqual(tui.detail_lines(None, 100), ["No issue selected."])
 
+    def test_full_details_dialog_scroll_and_mouse_clicks(self) -> None:
+        import curses
+
+        state, _ = self._state()
+        issue = state["issues"][0]
+        issue["description"] = (
+            "First line of the CVE description.\n\n"
+            + "This is a long sentence about the vulnerability. " * 80
+        )
+        issue["intelLink"] = "https://example.com/advisory"
+        issue["matchedKeywords"] = ["php"]
+        issue["matchedPackages"] = ["php8.4-cli"]
+        issue["comments"] = [
+            {"id": "c1", "authorId": "scanner", "body": "Patch audit: upgraded php8.4-cli.", "createdAt": 5000}
+        ]
+        lines = tui.full_detail_lines(issue, 70)
+        text = "\n".join(lines)
+        self.assertIn("CVE: CVE-2026-151070", text)
+        self.assertIn("DESCRIPTION", text)
+        self.assertIn("First line of the CVE description.", text)
+        self.assertIn("This is a long sentence about the vulnerability.", text)
+        self.assertIn("https://example.com/advisory", text)
+        self.assertIn("Matched keywords: php", text)
+        self.assertIn("Matched packages: php8.4-cli", text)
+        self.assertIn("COMMENTS (1)", text)
+        self.assertIn("Patch audit: upgraded php8.4-cli.", text)
+        self.assertIn("CVE record: https://www.cve.org/CVERecord?id=CVE-2026-151070", text)
+        self.assertTrue(all(len(line) <= 70 for line in lines))
+        self.assertEqual(tui.full_detail_lines(None), ["No issue selected."])
+
+        class Screen:
+            def getmaxyx(self):
+                return (30, 100)
+
+        app = object.__new__(tui.TuiApp)
+        app.stdscr = Screen()
+        app.state = state
+        app.show_all = False
+        app.selected = 4
+        app.offset = 0
+        app.dialog = None
+        app.notice = None
+        app.notice_until = 0.0
+        app.open_detail()
+        self.assertEqual(app.dialog["kind"], "detail")
+        self.assertEqual(app.dialog["number"], 4)
+        page = app.detail_view_rows()
+        self.assertEqual(page, 25)
+        total = len(app.detail_dialog_lines(app.dialog))
+        self.assertGreater(total, page)
+        app.handle_key(curses.KEY_NPAGE)
+        self.assertEqual(app.dialog["scroll"], min(total - page, page))
+        app.handle_key(curses.KEY_END)
+        self.assertEqual(app.dialog["scroll"], total - page)
+        app.handle_key(ord("q"))
+        self.assertIsNone(app.dialog)
+
+        click = getattr(curses, "BUTTON1_CLICKED", 0)
+        if click:
+            # Row 6 is the second visible issue (#3).
+            app.handle_mouse((0, 5, 6, 0, click))
+            self.assertEqual(app.selected, 3)
+            self.assertIsNone(app.dialog)
+            # Clicking the already-selected row opens the full detail view.
+            app.handle_mouse((0, 5, 6, 0, click))
+            self.assertEqual(app.dialog["kind"], "detail")
+            self.assertEqual(app.dialog["number"], 3)
+
     def test_completed_and_error_progress_lines(self) -> None:
         state, activity = self._state()
         done = dict(activity, running=False, success=True, finishedAt=5000, message="Scan complete: 1 open (1 critical, 0 high)")
