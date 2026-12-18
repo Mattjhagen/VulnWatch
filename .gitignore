@@ -1,0 +1,12 @@
+node_modules
+dist
+.wrangler
+__pycache__/
+*.pyc
+.pytest_cache/
+data/
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+.DS_Store
+*.log

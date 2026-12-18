@@ -1,0 +1,10 @@
+#!/bin/sh
+# Launcher for a source checkout or an installed /opt/vulnwatch tree.
+set -eu
+SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+ROOT=$(CDPATH= cd -- "$SELF_DIR/.." && pwd)
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "vulnwatch needs python3 (3.9 or newer)." >&2
+  exit 127
+fi
+PYTHONPATH="$ROOT/server${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m vulnwatch "$@"

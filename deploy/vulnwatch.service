@@ -1,0 +1,25 @@
+[Unit]
+Description=Vulnwatch vulnerability tracker, scanner and patcher
+Documentation=file:/opt/vulnwatch/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Patching uses apt/dnf/apk, so the service runs as root. The API binds to
+# localhost by default; use an SSH tunnel for the web UI.
+User=root
+ExecStart=/opt/vulnwatch/bin/vulnwatch serve --host 127.0.0.1 --port 8787 --data-dir /var/lib/vulnwatch --static /opt/vulnwatch/dist/client
+Environment=PYTHONUNBUFFERED=1
+Environment=VULNWATCH_AUTO_PATCH=critical
+Environment=VULNWATCH_INTERVAL=21600
+Environment=VULNWATCH_SCAN_ON_START=1
+Environment=VULNWATCH_INTEL=1
+Environment=VULNWATCH_HEALTH_CHECK=1
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target
